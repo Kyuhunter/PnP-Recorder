@@ -574,7 +574,7 @@ fn a_whole_call() {
                 names.lock().unwrap().push(name.map(str::to_owned));
                 Ok(())
             };
-            record::run(&mut bot, CALL, &library, None, &rename, &stop)
+            record::run(&mut bot, CALL, &library, false, None, &rename, &stop)
         })
     };
 

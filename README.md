@@ -66,17 +66,13 @@ officially document how bots receive audio, so an update may break it.
 
 ### Set up once
 
-1. Create an application in the
-   [Discord developer portal](https://discord.com/developers/applications). On its
-   **Bot** page, click **Reset Token** and copy the token. The bot needs no
-   privileged intents.
-2. Save the token in your password store:
+Under **Discord** on the Record tab, click **Set up bot…**. It takes you through this:
 
-       pnp-bot token
-
-3. Add the bot to your server, for which you need the "Manage Server" permission:
-
-       pnp-bot invite
+1. Create an application in Discord's developer portal. On its **Bot** page, click
+   **Reset Token** and copy the token. The bot needs no privileged intents.
+2. Paste the token into the dialog. It is checked and kept in your password store.
+3. Click **Add to a server…**, for which you need the "Manage Server" permission, or send the
+   link to someone who has it.
 
 Never share the token. Anyone who has it can control your bot.
 

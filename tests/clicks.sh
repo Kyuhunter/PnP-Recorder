@@ -1,5 +1,5 @@
 #!/bin/bash
-# Clicks through the real window for about 12 seconds. Silent; opens no microphone.
+# Clicks through the real window for about 18 seconds. Silent; opens no microphone.
 set -eu
 cd "$(dirname "$0")/.."
 work="${1:-$(mktemp -d)}"

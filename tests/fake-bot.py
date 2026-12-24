@@ -1,11 +1,24 @@
 #!/usr/bin/python3
-"""Stands in for pnp-bot in tests/clicks.sh: two players, then a crash."""
+"""Stands in for pnp-bot in tests/clicks.sh: needs a token, then has two players, then crashes."""
 import json, os, subprocess, sys, threading, time
 
 def report(kind, **data):
     print(json.dumps({"report": kind, **data}), flush=True)
 
+saved = os.environ["E2E_SHOTS"] + "/bot-token"
+if sys.argv[1:] == ["setup"]:
+    token = sys.stdin.readline().strip()
+    if token == "good":
+        open(saved, "w").write(token)
+    answer = {"saved": False, "name": "", "invite": "", "servers": [], "error": "Discord doesn't accept this token." if token else ""}
+    if token == "good" or (not token and os.path.exists(saved)):
+        answer = {"saved": True, "name": "Scribe", "invite": "https://discord.com/x", "servers": ["Tavern", "Keep"], "error": ""}
+    print(json.dumps(answer))
+    sys.exit()
 assert sys.argv[1:] == ["serve"]
+if not os.path.exists(saved):
+    report("failed", text="not set up yet", setup=True)
+    sys.exit()
 report("channels", channels=[{"id": 5, "name": "Quiet", "people": 0}, {"id": 2**60 + 1, "name": "Tavern", "people": 2}])
 recordings = 0
 for line in sys.stdin:

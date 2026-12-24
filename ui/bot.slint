@@ -1,0 +1,107 @@
+import { Button, LineEdit, Palette } from "std-widgets.slint";
+
+component Paragraph inherits Text {
+    color: Palette.foreground;
+    wrap: word-wrap;
+}
+
+// Saves the bot's token and adds the bot to servers.
+export component BotDialog inherits Rectangle {
+    in property <int> step; // 0: looking for a token, 1: needs one, 2: ready, 3: can't tell
+    in property <bool> checking;
+    in property <string> name;
+    in property <string> servers;
+    in property <string> invite;
+    in property <string> error;
+    in-out property <string> token;
+    callback check; // the token, or the saved one if that is empty
+    callback open-portal;
+    callback open-invite;
+    callback closed;
+    property <bool> replacing;
+    property <bool> asking: root.step == 1 || root.replacing;
+    changed checking => { if (!root.checking && root.error == "") { root.replacing = false; } }
+    background: #00000080;
+    TouchArea { }
+    FocusScope {
+        init => { self.focus(); }
+        key-pressed(event) => {
+            if (event.text == Key.Escape) { root.closed(); }
+            accept
+        }
+        Rectangle {
+            width: min(600px, parent.width - 40px);
+            y: max(10px, (parent.height - 400px) / 2);
+            height: content.preferred-height;
+            background: Palette.background;
+            border-color: Palette.border;
+            border-width: 1px;
+            border-radius: 8px;
+            content := VerticalLayout {
+                padding: 20px;
+                spacing: 10px;
+                Text { text: "Discord bot"; color: Palette.foreground; font-size: 17px; font-weight: 700; }
+                if root.step == 0: Paragraph { text: "Checking your bot…"; }
+
+                if root.asking: Paragraph {
+                    text: "1.  Open Discord's developer portal, create an application and give it a name. If you already have a bot, select it there.\n2.  On its Bot page, click Reset Token and copy the token. Leave the privileged intents off.\n3.  Paste the token here. It is kept in your password store.";
+                }
+                if root.asking: HorizontalLayout {
+                    alignment: start;
+                    Button { text: "Open developer portal"; clicked => { root.open-portal(); } }
+                }
+                if root.asking: HorizontalLayout {
+                    spacing: 8px;
+                    LineEdit {
+                        horizontal-stretch: 1;
+                        input-type: password;
+                        placeholder-text: "Bot token";
+                        enabled: !root.checking;
+                        text <=> root.token;
+                        accepted => { if (root.token != "") { root.check(); } }
+                    }
+                    Button {
+                        text: "Save token";
+                        primary: true;
+                        enabled: !root.checking && root.token != "";
+                        clicked => { root.check(); }
+                    }
+                }
+                if root.asking: Paragraph { text: "Never share the token. Anyone who has it can control your bot."; }
+
+                if root.step == 2 && !root.asking: Paragraph {
+                    text: root.servers == "" ? "“" + root.name + "” is not on any server yet."
+                        : "“" + root.name + "” is on: " + root.servers;
+                    font-weight: 700;
+                }
+                if root.step == 2 && !root.asking: Paragraph {
+                    text: "To add it to a server, open this link and choose the server. You need the “Manage Server” permission there, or you can send the link to someone who has it.";
+                }
+                if root.step == 2 && !root.asking: HorizontalLayout {
+                    spacing: 8px;
+                    link := LineEdit { horizontal-stretch: 1; read-only: true; text: root.invite; }
+                    Button { text: "Copy"; clicked => { link.select-all(); link.copy(); } }
+                    Button { text: "Add to a server…"; primary: root.servers == ""; clicked => { root.open-invite(); } }
+                }
+
+                if root.error != "": Paragraph { text: root.error; font-weight: 700; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    if root.step >= 2 && !root.asking: Button {
+                        text: root.checking ? "Checking…" : "Check again";
+                        enabled: !root.checking;
+                        clicked => { root.token = ""; root.check(); }
+                    }
+                    if root.step >= 2 && !root.asking: Button {
+                        text: "Replace token…";
+                        enabled: !root.checking;
+                        clicked => { root.replacing = true; }
+                    }
+                    if root.asking && root.checking: Paragraph { text: "Checking…"; vertical-alignment: center; }
+                    Rectangle { horizontal-stretch: 1; }
+                    Button { text: "Close"; clicked => { root.closed(); } }
+                }
+            }
+        }
+    }
+}

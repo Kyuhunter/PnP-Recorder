@@ -2,25 +2,23 @@
 
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
-use std::process::{Command, ExitCode, Stdio};
+use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::channel;
 use std::thread;
 
-use pnp_bot::{Bot, Config, owner, record, serve, set_nickname};
+use pnp_bot::gateway::TOKEN_REJECTED;
+use pnp_bot::{Bot, Config, owner, record, serve, set_nickname, setup};
 use pnp_recorder::bot::Report;
 use pnp_recorder::settings::{Settings, default_library};
 
 const HELP: &str = "Usage:
-  pnp-bot token             save the bot token in your password store
-  pnp-bot invite            show the link that adds the bot to a server
   pnp-bot [--minutes N]     join a voice channel and record each speaker
       --channel ID   skip the channel question
-      --out FOLDER   where to save (default: the recorder's folder)";
-/// The recorder's former name; changing this would lose saved tokens.
-const SECRET: [&str; 4] = ["service", "dnd-recorder", "kind", "discord-bot-token"];
-/// View channels, connect, and change its own nickname.
-const PERMISSIONS: u64 = 1 << 10 | 1 << 20 | 1 << 26;
+      --out FOLDER   where to save (default: the recorder's folder)
+
+To set the bot up, open PnP Recorder and click “Set up bot…” under Discord.";
+const SET_UP: &str = "Open PnP Recorder and click “Set up bot…” under Discord.";
 
 static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 
@@ -46,30 +44,12 @@ fn parse() -> Result<Options, String> {
                 .ok_or("--minutes must be a positive number.")?),
             "--channel" => options.channel = Some(value()?.parse().map_err(|_| "--channel must be a channel ID.")?),
             "--out" => options.out = Some(value()?.into()),
-            "token" | "invite" | "serve" if options.command.is_empty() => options.command = argument,
+            "setup" | "serve" if options.command.is_empty() => options.command = argument,
             "-h" | "--help" => { println!("{HELP}"); std::process::exit(0) }
             _ => return Err(format!("Unknown option {argument}.\n\n{HELP}")),
         }
     }
     Ok(options)
-}
-
-fn save_token() -> Result<(), String> {
-    println!("Paste the bot token and press Enter. It stays invisible while you paste.");
-    let status = Command::new("secret-tool").args(["store", "--label=PnP Recorder Discord bot"])
-        .args(SECRET).status().map_err(|e| format!("Can't run secret-tool: {e}"))?;
-    if !status.success() {
-        return Err("The token was not saved.".into());
-    }
-    println!("Saved in your password store.");
-    Ok(())
-}
-
-fn read_token() -> Result<String, String> {
-    let output = Command::new("secret-tool").arg("lookup").args(SECRET).stderr(Stdio::null()).output()
-        .map_err(|e| format!("Can't run secret-tool: {e}"))?;
-    let token = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-    if token.is_empty() { Err("No bot token saved yet. Run: pnp-bot token".into()) } else { Ok(token) }
 }
 
 fn pick_channel(bot: &Bot) -> Result<u64, String> {
@@ -122,11 +102,15 @@ fn serve_recorder() {
         }
     });
     let run = || {
-        let token = read_token()?;
-        let mut bot = Bot::connect(Config::new(token.clone()))?;
+        // Errors come with whether setting the bot up can help.
+        let token = setup::read_token().map_err(|e| (e, false))?.ok_or(("not set up yet".to_owned(), true))?;
+        let mut bot = Bot::connect(Config::new(token.clone())).map_err(|e| {
+            let rejected = e == TOKEN_REJECTED;
+            (e, rejected)
+        })?;
         CONNECTED.store(true, Relaxed);
         if bot.guilds.is_empty() {
-            return Err("The bot isn't in any server yet. Run: pnp-bot invite".into());
+            return Err(("not on any server yet".into(), true));
         }
         let own = owner(&token);
         // Renaming can take a while, and audio shouldn't have to wait for it.
@@ -140,30 +124,26 @@ fn serve_recorder() {
         let result = serve::run(&mut bot, own, &rename, &orders, &report, &INTERRUPTED);
         drop(renames);
         let _ = worker.join();
-        result
+        result.map_err(|e| (e, false))
     };
-    if let Err(text) = run() {
-        report(Report::Failed { text });
+    if let Err((text, setup)) = run() {
+        report(Report::Failed { text, setup });
     }
 }
 
 fn record(options: Options) -> Result<(), String> {
-    let token = read_token()?;
+    let token = setup::read_token()?.ok_or_else(|| format!("No bot token saved yet. {SET_UP}"))?;
     let mut bot = Bot::connect(Config::new(token.clone()))?;
-    let invite = format!("https://discord.com/oauth2/authorize?client_id={}&scope=bot&permissions={PERMISSIONS}",
-        bot.application);
-    if options.command == "invite" {
-        println!("Open this link and choose your server:\n{invite}");
-        return Ok(());
-    }
     if bot.guilds.is_empty() {
-        return Err(format!("The bot isn't in any server yet. Open this link to add it:\n{invite}"));
+        return Err(format!("The bot isn't on any server yet. {SET_UP}"));
     }
     let channel = match options.channel { Some(channel) => channel, None => pick_channel(&bot)? };
     handle_signals();
-    let library = options.out.or_else(|| Settings::load().library).unwrap_or_else(default_library);
+    let settings = Settings::load();
+    let encrypted = settings.encryption.prepare()?;
+    let library = options.out.or(settings.library).unwrap_or_else(default_library);
     let rename = |guild: u64, name: Option<&str>| set_nickname(&token, guild, name);
-    record::run(&mut bot, channel, &library, options.minutes, &rename, &INTERRUPTED).map(drop)
+    record::run(&mut bot, channel, &library, encrypted, options.minutes, &rename, &INTERRUPTED).map(drop)
 }
 
 fn main() -> ExitCode {
@@ -171,7 +151,12 @@ fn main() -> ExitCode {
     // thread keeps memory use down.
     unsafe { libc::mallopt(libc::M_ARENA_MAX, 1) };
     let result = parse().and_then(|options| match options.command.as_str() {
-        "token" => save_token(),
+        "setup" => {
+            let mut token = String::new();
+            let _ = std::io::stdin().lock().read_line(&mut token);
+            println!("{}", serde_json::to_string(&setup::run(setup::API, &token)).unwrap());
+            Ok(())
+        }
         "serve" => { serve_recorder(); Ok(()) }
         _ => record(options),
     });

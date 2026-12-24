@@ -1,4 +1,5 @@
 import { Button, CheckBox, ComboBox, LineEdit, Palette, ScrollView, Slider, SpinBox, TextEdit } from "std-widgets.slint";
+import { BotDialog } from "bot.slint";
 import { Choice } from "choice.slint";
 import { CleanupDialog } from "cleanup.slint";
 import { EncryptionDialog } from "encryption.slint";
@@ -123,6 +124,18 @@ export component AppWindow inherits Window {
     in property <[SourceItem]> players;
     callback choose-discord(int);
     callback select-bot-channel(int);
+    in-out property <bool> bot-asking;
+    in property <int> bot-step;
+    in property <bool> bot-checking;
+    in property <string> bot-name;
+    in property <string> bot-servers;
+    in property <string> bot-invite;
+    in property <string> bot-error;
+    in-out property <string> bot-token;
+    callback open-bot;
+    callback check-bot;
+    callback open-portal;
+    callback open-invite;
     in property <bool> can-record;
     in property <string> clock: "0:00:00";
     in property <string> info;
@@ -378,6 +391,14 @@ export component AppWindow inherits Window {
                                 model: root.bot-channels;
                                 current-index <=> root.bot-channel;
                                 selected => { root.select-bot-channel(self.current-index); keys.focus(); }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                Button {
+                                    text: "Set up bot…";
+                                    enabled: !root.recording;
+                                    clicked => { root.open-bot(); }
+                                }
                             }
                         }
                         for player in root.players: HorizontalLayout {
@@ -820,6 +841,20 @@ export component AppWindow inherits Window {
                 }
             }
         }
+    }
+
+    if root.bot-asking: BotDialog {
+        step: root.bot-step;
+        checking: root.bot-checking;
+        name: root.bot-name;
+        servers: root.bot-servers;
+        invite: root.bot-invite;
+        error: root.bot-error;
+        token <=> root.bot-token;
+        check => { root.check-bot(); }
+        open-portal => { root.open-portal(); }
+        open-invite => { root.open-invite(); }
+        closed => { root.bot-token = ""; root.bot-asking = false; keys.focus(); }
     }
 
     if root.encryption-asking: EncryptionDialog {

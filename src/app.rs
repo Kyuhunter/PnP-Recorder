@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use slint::{Color, CloseRequestResponse, ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
-use crate::bot::{Link, Order, Report, VoiceChannel, clock};
+use crate::bot::{self, Link, Order, Report, VoiceChannel, clock, Setup};
 use crate::capture::Capture;
 use crate::cleanup::{self, Mode, Rule};
 use crate::pipewire::{DISCORD_KEY, Graph, Kind, Source, command};
@@ -57,6 +57,10 @@ struct BotState {
     /// Whether it failed during the current recording.
     failed: bool,
     players: Vec<Voice>,
+    /// The answer about the bot's account, and whether a new token was given.
+    checking: Option<(Receiver<Setup>, bool)>,
+    /// Whether the bot was just chosen by hand, so that it's fine to ask for things.
+    chosen: bool,
 }
 
 /// What to do when the current dialog is confirmed.
@@ -366,10 +370,15 @@ impl App {
 
     pub fn choose_discord(&mut self, mode: i32) {
         // While recording, only something that isn't recorded yet can be added.
+        if mode == 0 && self.settings.bot && self.recording.is_none() {
+            self.settings.bot = false; // also if it couldn't be started
+            self.save_settings();
+        }
         if mode == self.discord_mode() || (self.recording.is_some() && self.discord_mode() != 0) {
             return;
         }
         self.set_bot(mode == 2);
+        self.bot.chosen = mode == 2;
         if mode != 2 {
             self.set_capturing(DISCORD_KEY, mode == 1);
         }
@@ -377,6 +386,58 @@ impl App {
         self.remember_sources();
         self.show_sources();
         self.show_bot();
+    }
+
+    pub fn open_bot(&mut self) {
+        let window = self.window();
+        if self.recording.is_some() || window.get_bot_asking() {
+            return;
+        }
+        window.set_bot_token("".into());
+        window.set_bot_error("".into());
+        window.set_bot_step(0);
+        window.set_bot_asking(true);
+        self.check_bot();
+    }
+
+    /// Ask Discord about the token in the dialog, or about the saved one.
+    pub fn check_bot(&mut self) {
+        if self.bot.checking.is_some() {
+            return;
+        }
+        let token = self.window().get_bot_token();
+        let (sender, answer) = channel();
+        self.bot.checking = Some((answer, !token.trim().is_empty()));
+        self.window().set_bot_checking(true);
+        thread::spawn(move || sender.send(bot::set_up(&token)));
+    }
+
+    fn follow_setup(&mut self) {
+        let Some((answer, new)) = &self.bot.checking else { return };
+        let (Ok(setup), new) = (answer.try_recv(), *new) else { return };
+        self.bot.checking = None;
+        let window = self.window();
+        window.set_bot_checking(false);
+        window.set_bot_error(setup.error.as_str().into());
+        if new && !setup.saved {
+            return; // the old one, if any, is still in use
+        }
+        window.set_bot_token("".into());
+        window.set_bot_step(if !setup.saved { 1 } else if setup.name.is_empty() { 3 } else { 2 });
+        window.set_bot_name(setup.name.as_str().into());
+        window.set_bot_servers(setup.servers.join(", ").into());
+        window.set_bot_invite(setup.invite.as_str().into());
+        // Start the bot if it was only waiting for this.
+        if self.recording.is_none() && self.settings.bot && setup.saved && (new || self.bot.link.is_none()) {
+            self.set_bot(false);
+            if !setup.servers.is_empty() {
+                self.set_bot(true);
+                self.show_sources();
+            } else {
+                self.bot.status = "not on any server yet".into();
+                self.show_bot();
+            }
+        }
     }
 
     pub fn select_bot_channel(&mut self, index: i32) {
@@ -448,6 +509,7 @@ impl App {
     fn bot_report(&mut self, report: Report) -> bool {
         match report {
             Report::Channels { channels } => {
+                self.bot.chosen = false;
                 if !self.bot.asked {
                     self.bot.status = if channels.is_empty() { "no voice channels found" } else { "" }.into();
                 }
@@ -493,7 +555,7 @@ impl App {
                 }
                 return true;
             }
-            Report::Failed { text } => {
+            Report::Failed { text, setup } => {
                 self.bot.link = None;
                 self.bot.channels.clear();
                 self.show_bot_channels();
@@ -502,6 +564,9 @@ impl App {
                     self.bot.asked = false; // so that it can be ticked again
                 }
                 self.bot.status = text;
+                if std::mem::take(&mut self.bot.chosen) && setup && self.recording.is_none() {
+                    self.open_bot();
+                }
                 return true;
             }
         }
@@ -1541,6 +1606,7 @@ impl App {
 
     pub fn tick(&mut self) {
         self.follow_bot();
+        self.follow_setup();
         self.follow_job();
         self.show_sources();
         while let Ok(picked) = self.picked.1.try_recv() {
@@ -1597,6 +1663,13 @@ fn update_row<T: Clone + PartialEq + 'static>(model: &VecModel<T>, index: usize,
     }
 }
 
+/// Open a folder or link in the program that's meant for it.
+fn open_outside(target: impl AsRef<std::ffi::OsStr>) {
+    let target = target.as_ref().to_owned();
+    // Waited for on its own thread, because children end with their thread.
+    thread::spawn(move || command("xdg-open").arg(target).status());
+}
+
 fn free_space(path: &Path) -> Option<f64> {
     let path = path.ancestors().find(|p| p.exists())?;
     let path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).ok()?;
@@ -1623,6 +1696,10 @@ fn connect(window: &AppWindow, app: &Shared) {
     on!(on_toggle_source, |app, index, on| app.toggle_source(index as usize, on));
     on!(on_choose_discord, |app, mode| app.choose_discord(mode));
     on!(on_select_bot_channel, |app, index| app.select_bot_channel(index));
+    on!(on_open_bot, |app| app.open_bot());
+    on!(on_check_bot, |app| app.check_bot());
+    window.on_open_portal(|| open_outside("https://discord.com/developers/applications"));
+    on!(on_open_invite, |app| open_outside(app.window().get_bot_invite().as_str()));
     on!(on_toggle_recording, |app| app.toggle_recording());
     on!(on_select_campaign, |app, index| app.select_campaign(index));
     on!(on_new_campaign, |app| {
@@ -1678,9 +1755,7 @@ fn connect(window: &AppWindow, app: &Shared) {
     on!(on_jump_line, |app, index| app.jump_line(index as usize));
     on!(on_export_mix, |app| app.choose_export());
     on!(on_open_folder, |app| if let Some(session) = app.session() {
-        let folder = session.folder.clone();
-        // Waited for on its own thread, because children end with their thread.
-        thread::spawn(move || command("xdg-open").arg(folder).status());
+        open_outside(&session.folder);
     });
     on!(on_move_to_trash, |app| if let Some(session) = app.session() {
         let text = format!("Move “{}” and its audio to the trash?", session.title);

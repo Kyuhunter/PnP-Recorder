@@ -7,7 +7,6 @@ use std::time::{Duration, Instant};
 
 use pnp_recorder::bot::track_file;
 use pnp_recorder::capture::TrackWriter;
-use pnp_recorder::settings::Settings;
 use pnp_recorder::session::{Recording, Track, discord_identity, format_time};
 use serde_json::json;
 
@@ -144,9 +143,8 @@ pub fn person_name(bot: &Bot, user: u64) -> String {
 /// Record `channel` as a session of its own until told to stop. Returns the
 /// session's folder, or None if stopped before the recording began. `rename` sets
 /// the bot's nickname.
-pub fn run(bot: &mut Bot, channel: u64, library: &Path, minutes: Option<f64>,
+pub fn run(bot: &mut Bot, channel: u64, library: &Path, encrypted: bool, minutes: Option<f64>,
     rename: &dyn Fn(u64, Option<&str>) -> Result<(), String>, stop: &AtomicBool) -> Result<Option<PathBuf>, String> {
-    let encrypted = Settings::load().encryption.prepare()?;
     bot.join(channel)?;
     loop {
         match bot.next(Duration::from_millis(100)) {

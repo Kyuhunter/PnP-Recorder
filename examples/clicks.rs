@@ -43,10 +43,53 @@ fn main() {
     };
     let mut players = vec![start_app("aa-first"), start_app("zz-last")];
     let weak = window.as_weak();
-    let mut step = 0;
+    let (mut step, mut setup) = (0, 0);
     let driver = slint::Timer::default();
     driver.start(slint::TimerMode::Repeated, Duration::from_millis(900), move || {
         let ui = weak.unwrap();
+        if (1..6).contains(&setup) { // between the first two steps, the bot is set up
+            setup += 1;
+            match setup {
+                2 => {
+                    assert!(ui.get_bot_asking() && ui.get_bot_step() == 1 && !ui.get_bot_checking());
+                    assert_eq!((ui.get_discord_mode(), ui.get_bot_status().as_str()), (0, "not set up yet"));
+                    ui.set_bot_token("bad".into());
+                    shot("bot-token");
+                    ui.invoke_check_bot();
+                }
+                3 => {
+                    assert_eq!((ui.get_bot_error().as_str(), ui.get_bot_token().as_str()),
+                        ("Discord doesn't accept this token.", "bad"));
+                    ui.set_bot_token("good".into());
+                    ui.invoke_check_bot();
+                }
+                4 => {
+                    assert_eq!((ui.get_bot_step(), ui.get_bot_servers().as_str()), (2, "Tavern, Keep"));
+                    assert!(ui.get_bot_error().is_empty() && ui.get_bot_token().is_empty());
+                    shot("bot-ready");
+                    click(430.0, 328.0); // Replace token
+                    shot("bot-replacing");
+                    ui.set_bot_token("good".into());
+                    ui.invoke_check_bot();
+                }
+                5 => {
+                    shot("bot-replaced");
+                    press(Key::Escape.into());
+                }
+                _ => {
+                    assert!(!ui.get_bot_asking());
+                    assert_eq!((ui.get_discord_mode(), ui.get_bot_channels().row_count()), (2, 2)); // started by itself
+                    shot("bot-row");
+                    click(39.0, 228.0);
+                }
+            }
+            return;
+        }
+        if step == 0 && setup == 0 {
+            click(39.0, 262.0);
+            setup = 1;
+            return;
+        }
         step += 1;
         match step {
             1 => { // Discord's choices at y=194, 228 and 262; aa-first at 330, zz-last at 364

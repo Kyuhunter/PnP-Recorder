@@ -5,6 +5,7 @@ pub mod gateway;
 pub mod opus;
 pub mod record;
 pub mod serve;
+pub mod setup;
 pub mod socket;
 pub mod speaker;
 pub mod voice;
@@ -102,8 +103,7 @@ const MAX_KEY_REJOINS: u32 = 3;
 impl Bot {
     /// Log in and wait until the bot's servers are known.
     pub fn connect(config: Config) -> Result<Self, String> {
-        #[allow(deprecated)] // only about post-quantum key exchange
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        install_crypto();
         let (commands, receiver) = channel();
         let (sender, events) = channel();
         let (url, token, report) = (config.gateway.clone(), config.token.clone(), sender.clone());
@@ -326,11 +326,18 @@ impl Drop for Bot {
     }
 }
 
+const USER_AGENT: &str = "DiscordBot (pnp-bot, 0.1)";
+
+fn install_crypto() {
+    #[allow(deprecated)] // only about post-quantum key exchange
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
 /// Who owns the bot, and so most likely runs the recorder.
 pub fn owner(token: &str) -> Option<u64> {
     let mut answer = ureq::get("https://discord.com/api/v10/applications/@me")
         .header("Authorization", format!("Bot {token}"))
-        .header("User-Agent", "DiscordBot (pnp-bot, 0.1)")
+        .header("User-Agent", USER_AGENT)
         .config().timeout_global(Some(Duration::from_secs(10))).build().call().ok()?;
     let answer: Value = serde_json::from_str(&answer.body_mut().read_to_string().ok()?).ok()?;
     id(&answer["team"]["owner_user_id"]).or_else(|| id(&answer["owner"]["id"]))
@@ -341,7 +348,7 @@ pub fn set_nickname(token: &str, guild: u64, nickname: Option<&str>) -> Result<(
     ureq::patch(format!("https://discord.com/api/v10/guilds/{guild}/members/@me"))
         .header("Authorization", format!("Bot {token}"))
         .header("Content-Type", "application/json")
-        .header("User-Agent", "DiscordBot (pnp-bot, 0.1)")
+        .header("User-Agent", USER_AGENT)
         .config().timeout_global(Some(Duration::from_secs(10))).build()
         .send(serde_json::json!({ "nick": nickname }).to_string())
         .map(drop).map_err(|e| e.to_string())

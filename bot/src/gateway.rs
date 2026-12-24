@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 use crate::socket::{Received, Socket};
 
+pub const TOKEN_REJECTED: &str = "Discord rejected the bot's token";
 const INTENTS: u64 = 1 | 1 << 7; // servers, and voice states
 
 #[derive(Clone, Copy, Debug)]
@@ -138,8 +139,7 @@ pub fn run(url: &str, token: &str, commands: &Receiver<Command>, report: &dyn Fn
             }
         };
         match code {
-            4004 => return report(GatewayEvent::Fatal("Discord rejected the token. Reset it in the \
-                developer portal, then run: pnp-bot token".into())),
+            4004 => return report(GatewayEvent::Fatal(TOKEN_REJECTED.into())),
             4010..=4014 => return report(GatewayEvent::Fatal(format!("Discord refused the bot: {reason}"))),
             4007 | 4009 => session = None,
             _ => {}

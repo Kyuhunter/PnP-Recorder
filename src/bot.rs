@@ -60,8 +60,20 @@ pub enum Report {
     Lost { text: String },
     /// The answer to Stop: all files are complete.
     Finished { errors: Vec<String> },
-    /// The bot can't run. Nothing follows.
-    Failed { text: String },
+    /// The bot can't run. Nothing follows. `setup` is whether setting it up can help.
+    Failed { text: String, #[serde(default)] setup: bool },
+}
+
+/// What is known about the bot's account.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Setup {
+    /// Whether there is a token that Discord hasn't turned down.
+    pub saved: bool,
+    pub name: String,
+    /// The link that adds the bot to a server.
+    pub invite: String,
+    pub servers: Vec<String>,
+    pub error: String,
 }
 
 const PREFIX: &str = "bot-";
@@ -79,6 +91,25 @@ fn taken(folder: &Path, file: &str) -> bool {
         .any(|entry| entry.file_name().to_string_lossy().starts_with(number))
 }
 
+fn program() -> PathBuf {
+    let beside = std::env::current_exe().ok().map(|path| path.with_file_name("pnp-bot"));
+    std::env::var_os("PNP_BOT").map(PathBuf::from)
+        .or_else(|| beside.filter(|path| path.exists())).unwrap_or("pnp-bot".into())
+}
+
+/// Check and save a new token, or check the saved one if it's empty. Takes a while.
+pub fn set_up(token: &str) -> Setup {
+    let run = || {
+        // Not as an argument, which other programs could see.
+        let mut child = command(&program().to_string_lossy()).arg("setup")
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
+        writeln!(child.stdin.take().unwrap(), "{}", token.replace(['\n', '\r'], " "))?;
+        Ok(serde_json::from_slice(&child.wait_with_output()?.stdout)?)
+    };
+    run().unwrap_or_else(|e: std::io::Error| Setup { error: format!("Can't check the bot: {e}"), saved: token.is_empty(),
+        ..Setup::default() })
+}
+
 /// The running bot. Dropping it ends the program, after it has saved its work.
 pub struct Link {
     child: Option<Running>,
@@ -88,10 +119,7 @@ pub struct Link {
 
 impl Link {
     pub fn start() -> std::io::Result<Self> {
-        let beside = std::env::current_exe().ok().map(|path| path.with_file_name("pnp-bot"));
-        let program = std::env::var_os("PNP_BOT").map(PathBuf::from)
-            .or_else(|| beside.filter(|path| path.exists())).unwrap_or("pnp-bot".into());
-        let mut child = command(&program.to_string_lossy()).arg("serve")
+        let mut child = command(&program().to_string_lossy()).arg("serve")
             .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
         let (orders, output) = (child.stdin.take(), child.stdout.take().unwrap());
         let (sender, reports) = channel();
@@ -101,7 +129,7 @@ impl Link {
                     let _ = sender.send(report);
                 }
             }
-            let _ = sender.send(Report::Failed { text: "The bot stopped unexpectedly.".into() });
+            let _ = sender.send(Report::Failed { text: "The bot stopped unexpectedly.".into(), setup: false });
         });
         Ok(Self { child: Some(Running(child)), orders, reports })
     }
