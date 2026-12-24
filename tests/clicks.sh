@@ -1,5 +1,5 @@
 #!/bin/bash
-# Clicks through the real window for about 10 seconds. Silent; opens no microphone.
+# Clicks through the real window for about 12 seconds. Silent; opens no microphone.
 set -eu
 cd "$(dirname "$0")/.."
 work="${1:-$(mktemp -d)}"
@@ -10,7 +10,7 @@ printf '#!/usr/bin/python3\nimport sys, time\nwhile sys.stdin.buffer.read(9600):
 chmod +x "$work/bin/pw-play"
 printf '{"library": "%s", "sources": [["app:discord", "Discord"]]}' "$work/library" \
     > "$work/config/pnp-recorder/settings.json"
-export PNP_BOT="$PWD/tests/fake-bot.py"
+export PNP_BOT="$PWD/tests/fake-bot.py" PNP_TRANSCRIBE="$PWD/tests/fake-transcribe.py"
 export XDG_CONFIG_HOME="$work/config" E2E_TONE="$work/tone.wav" E2E_SHOTS="$work"
 cargo build -q --profile quick --example clicks
 PATH="$work/bin:$PATH" timeout 40 target/quick/examples/clicks

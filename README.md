@@ -23,6 +23,7 @@ Written in Rust and light on memory: about 25 MB while recording two sources.
 - Zoomable waveforms, with volume and mute for each track.
 - Playback from 0.75× to 2×, markers and notes.
 - Export the mix as MP3, Opus or FLAC.
+- Turn a session into text, with a model on your computer or an online service.
 
 ## Requirements
 
@@ -30,11 +31,12 @@ Written in Rust and light on memory: about 25 MB while recording two sources.
 - PipeWire's command line tools (`pw-record`, `pw-play`, `pw-link`, `pw-dump`)
 - `ffmpeg`, for exporting
 - A current stable [Rust](https://rustup.rs), for building
-- For the bot: the Opus library and `secret-tool`
+- For the bot: the Opus library and `secret-tool`, which also stores API keys
+- For transcribing on your computer: `cmake`, a C++ compiler and `curl`
 
 On Fedora:
 
-    sudo dnf install pipewire-utils ffmpeg-free opus libsecret
+    sudo dnf install pipewire-utils ffmpeg-free opus libsecret cmake gcc-c++
 
 ## Install
 
@@ -42,7 +44,7 @@ On Fedora:
     cd PnP-Recorder
     ./install-launcher.sh
 
-This builds the recorder and the bot, puts both in `~/.local/bin` and adds
+This builds the recorder and its helper programs, puts them in `~/.local/bin` and adds
 **PnP Recorder** to your application menu. The first build takes several minutes.
 
 ## The Discord bot
@@ -86,6 +88,29 @@ The bot also works without the recorder's window:
     pnp-bot --minutes 35      # choose a channel; Ctrl+C stops early
     pnp-bot --help
 
+## Transcripts
+
+On the Review tab, click **Transcribe…**. Every track is transcribed on its own, so
+the transcript shows who said what. Click a line to hear it. Muted tracks are left out.
+
+**On this computer:** the audio stays with you. Install the speech engine
+([whisper.cpp](https://github.com/ggml-org/whisper.cpp)) once:
+
+    ./install-local-transcription.sh
+
+The app downloads the model you choose when you first use it. On a laptop without a
+graphics card, the fast model needs roughly a quarter to a half of the speaking time, and the accurate
+one longer than the session took. The fast model uses about 350 MB of memory, the accurate one 750 MB,
+only while it works.
+
+**With an online service:** everyone's voices are sent to the service you choose, and it
+may charge you. Ask your players first. OpenAI and Groq are set up for you. **Other…**
+takes any service with an OpenAI-compatible interface. You need an API key, which is
+kept in your password store.
+
+If a transcription is interrupted, start it again with the same settings and it
+continues where it stopped.
+
 ## Where things are
 
 Each session is a folder in `~/Music/PnP Sessions`, or wherever you choose:
@@ -96,6 +121,7 @@ Each session is a folder in `~/Music/PnP Sessions`, or wherever you choose:
 | `*.peaks` | data for drawing the waveforms |
 | `session.json` | title, campaign, notes, markers and mix |
 | `report.json` | the bot's log, with any lost audio |
+| `transcript.txt`, `transcript.json` | the transcript, for you and for the app |
 
 Audio is written as it arrives, so a crash loses at most about the last second.
 Settings are in `~/.config/pnp-recorder/settings.json`.
@@ -106,7 +132,8 @@ Settings are in `~/.config/pnp-recorder/settings.json`.
 |---|---|
 | `src/`, `ui/` | the recorder, with a [Slint](https://slint.dev) interface |
 | `bot/` | the bot, a separate program that the recorder starts when needed |
-| `src/bot.rs` | the messages between the two |
+| `transcribe/` | makes transcripts, also a separate program |
+| `src/bot.rs`, `src/transcript.rs` | the messages between them |
 
     cargo test --profile quick --workspace   # includes calls on a simulated Discord
     tests/clicks.sh                          # clicks through the real window

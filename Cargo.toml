@@ -6,7 +6,7 @@ license = "GPL-3.0-only"
 description = "Record and review tabletop sessions, one track per audio source"
 
 [workspace]
-members = ["bot"]
+members = ["bot", "transcribe"]
 
 [dependencies]
 libc = "0.2"

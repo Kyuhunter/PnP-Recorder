@@ -1,0 +1,15 @@
+[package]
+name = "pnp-transcribe"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+description = "Turns recorded sessions into text, with a local or an online model"
+
+[dependencies]
+libc = "0.2"
+pnp-recorder = { path = ".." }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }

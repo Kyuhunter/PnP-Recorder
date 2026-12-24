@@ -1,0 +1,189 @@
+import { Button, ComboBox, LineEdit, ListView, Palette } from "std-widgets.slint";
+import { Choice } from "choice.slint";
+
+export struct LineItem { time: string, speaker: string, color: color, text: string }
+
+export component TranscriptView inherits VerticalLayout {
+    in property <[LineItem]> lines;
+    in property <int> current: -1;
+    in property <string> model;
+    in property <string> status; // while working
+    in property <float> progress;
+    callback cancel;
+    callback jump(int);
+    spacing: 6px;
+    if root.status != "": HorizontalLayout {
+        vertical-stretch: 0;
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            spacing: 4px;
+            horizontal-stretch: 1;
+            Text { text: root.status; color: Palette.foreground; overflow: elide; min-width: 0px; }
+            Rectangle {
+                height: 6px;
+                border-radius: 3px;
+                background: Palette.foreground.transparentize(85%);
+                Rectangle {
+                    x: 0;
+                    width: parent.width * clamp(root.progress, 0, 1);
+                    border-radius: 3px;
+                    background: Palette.accent-background;
+                }
+            }
+        }
+        Button { text: "Cancel"; clicked => { root.cancel(); } }
+    }
+    if root.lines.length == 0 && root.status != "": Rectangle { vertical-stretch: 1; }
+    if root.lines.length == 0 && root.status == "": Text {
+        vertical-stretch: 1;
+        text: "No transcript yet. Click Transcribe… to turn this session into text.";
+        color: Palette.foreground;
+        opacity: 0.7;
+        wrap: word-wrap;
+    }
+    if root.lines.length > 0: ListView {
+        vertical-stretch: 1;
+        for line[i] in root.lines: Rectangle {
+            height: content.preferred-height;
+            border-radius: 4px;
+            background: i == root.current ? Palette.accent-background.transparentize(80%)
+                : area.has-hover ? Palette.foreground.transparentize(93%) : transparent;
+            accessible-role: button;
+            accessible-label: line.time + " " + line.speaker + ": " + line.text;
+            accessible-action-default => { root.jump(i); }
+            area := TouchArea { mouse-cursor: pointer; clicked => { root.jump(i); } }
+            content := VerticalLayout {
+                padding: 4px;
+                padding-right: 16px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text { text: line.time; color: Palette.foreground; opacity: 0.6; }
+                    Text {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        text: line.speaker;
+                        color: line.color;
+                        font-weight: 700;
+                        overflow: elide;
+                    }
+                }
+                Text { width: 100%; text: line.text; color: Palette.foreground; wrap: word-wrap; }
+            }
+        }
+    }
+    if root.lines.length > 0 && root.model != "": Text {
+        text: "Made with " + root.model;
+        color: Palette.foreground;
+        opacity: 0.6;
+        font-size: 11px;
+        overflow: elide;
+        min-width: 0px;
+    }
+}
+
+component Setting inherits HorizontalLayout {
+    in property <string> name;
+    spacing: 10px;
+    Text { width: 90px; text: root.name; color: Palette.foreground; vertical-alignment: center; }
+    @children
+}
+
+// Asks how to transcribe a session.
+export component TranscribeDialog inherits Rectangle {
+    in-out property <bool> online;
+    in property <[string]> local-models;
+    in-out property <int> local-model;
+    in property <[string]> services; // the last one is any other service
+    in-out property <int> service;
+    in-out property <string> url;
+    in-out property <string> online-model;
+    in-out property <string> key;
+    in property <[string]> languages;
+    in-out property <int> language;
+    in property <bool> replaces;
+    callback service-selected(int);
+    callback closed(bool);
+    property <bool> other: root.service == root.services.length - 1;
+    background: #00000080;
+    TouchArea { }
+    FocusScope {
+        init => { self.focus(); }
+        key-pressed(event) => {
+            if (event.text == Key.Escape) { root.closed(false); }
+            accept
+        }
+        Rectangle {
+            width: min(520px, parent.width - 40px);
+            height: content.preferred-height;
+            background: Palette.background;
+            border-color: Palette.border;
+            border-width: 1px;
+            border-radius: 8px;
+            content := VerticalLayout {
+                padding: 20px;
+                spacing: 10px;
+                Text { text: "Transcribe this session"; color: Palette.foreground; font-size: 17px; font-weight: 700; }
+                Choice {
+                    text: "On this computer";
+                    chosen: !root.online;
+                    clicked => { root.online = false; }
+                }
+                Choice {
+                    text: "With an online service";
+                    chosen: root.online;
+                    clicked => { root.online = true; }
+                }
+                if !root.online: Setting {
+                    name: "Model";
+                    ComboBox { horizontal-stretch: 1; model: root.local-models; current-index <=> root.local-model; }
+                }
+                if root.online: Setting {
+                    name: "Service";
+                    ComboBox {
+                        horizontal-stretch: 1;
+                        model: root.services;
+                        current-index <=> root.service;
+                        selected => { root.service-selected(self.current-index); }
+                    }
+                }
+                if root.online && root.other: Setting {
+                    name: "Address";
+                    LineEdit { horizontal-stretch: 1; text <=> root.url; placeholder-text: "https://example.com/v1"; }
+                }
+                if root.online: Setting {
+                    name: "Model";
+                    LineEdit { horizontal-stretch: 1; text <=> root.online-model; }
+                }
+                if root.online: Setting {
+                    name: "API key";
+                    LineEdit {
+                        horizontal-stretch: 1;
+                        input-type: password;
+                        text <=> root.key;
+                        placeholder-text: "Leave empty to use the saved key";
+                    }
+                }
+                Setting {
+                    name: "Language";
+                    ComboBox { horizontal-stretch: 1; model: root.languages; current-index <=> root.language; }
+                }
+                Text {
+                    text: (root.online
+                        ? "Everyone's voices are sent to this service, which may charge for it. Ask your players first."
+                        : "The audio stays on this computer. A model is downloaded the first time you use it.")
+                        + " Muted tracks are left out."
+                        + (root.replaces ? " The current transcript will be replaced." : "");
+                    color: Palette.foreground;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+                    Button { text: "Transcribe"; primary: true; clicked => { root.closed(true); } }
+                    Button { text: "Cancel"; clicked => { root.closed(false); } }
+                }
+            }
+        }
+    }
+}

@@ -7,6 +7,7 @@ use std::process::Stdio;
 use serde::{Deserialize, Serialize};
 
 use crate::pipewire::command;
+use crate::transcript::Choices;
 
 #[derive(Serialize, Deserialize, Default)]
 pub struct Settings {
@@ -20,6 +21,8 @@ pub struct Settings {
     #[serde(default)]
     pub bot: bool,
     pub bot_channel: Option<u64>,
+    #[serde(default)]
+    pub transcribe: Choices,
     /// Selected sources as (key, name). None until the first choice is made.
     pub sources: Option<Vec<(String, String)>>,
 }

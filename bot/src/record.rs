@@ -176,7 +176,7 @@ pub fn run(bot: &mut Bot, channel: u64, library: &Path, minutes: Option<f64>,
         match event {
             BotEvent::Audio(user, packet) => if let Some((name, file)) = players.audio(bot, user, &packet)? {
                 println!("{}  new track: {name}", format_time(recording.elapsed()));
-                recording.session.tracks.push(Track { name, file, volume: 1.0, muted: false });
+                recording.session.tracks.push(Track { name, file, volume: 1.0, muted: false, mic: false });
                 let _ = recording.session.save();
             },
             BotEvent::Joined(user) | BotEvent::Left(user) => {

@@ -1,0 +1,169 @@
+//! Transcripts, and the separate program that makes them (see transcribe/).
+
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::mpsc::{Receiver, channel};
+use std::thread;
+
+use serde::{Deserialize, Serialize};
+
+use crate::pipewire::{Running, command};
+use crate::session::format_time;
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Line {
+    pub start: f64,
+    pub end: f64,
+    pub speaker: String,
+    pub text: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Transcript {
+    /// What made it, for people to read.
+    pub model: String,
+    pub lines: Vec<Line>,
+}
+
+impl Transcript {
+    pub fn load(folder: &Path) -> Option<Self> {
+        serde_json::from_slice(&fs::read(folder.join("transcript.json")).ok()?).ok()
+    }
+
+    /// Save for the app, and as text for people.
+    pub fn save(&self, folder: &Path) -> std::io::Result<()> {
+        let temporary = folder.join("transcript.tmp");
+        let text: String = self.lines.iter()
+            .map(|line| format!("[{}] {}: {}\n", format_time(line.start), line.speaker, line.text)).collect();
+        fs::write(&temporary, text)?;
+        fs::rename(&temporary, folder.join("transcript.txt"))?;
+        fs::write(&temporary, serde_json::to_vec_pretty(self)?)?;
+        fs::rename(temporary, folder.join("transcript.json"))
+    }
+}
+
+/// Models that run on this computer, best suited first.
+pub struct LocalModel {
+    pub name: &'static str,
+    pub label: &'static str,
+    pub bytes: u64,
+    pub sha256: &'static str,
+}
+
+pub const LOCAL_MODELS: [LocalModel; 3] = [
+    LocalModel { name: "small-q5_1", label: "Fast – good quality (190 MB)", bytes: 190_085_487,
+        sha256: "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb" },
+    LocalModel { name: "large-v3-turbo-q5_0", label: "Accurate – many times slower (574 MB)", bytes: 574_041_195,
+        sha256: "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2" },
+    LocalModel { name: "base-q5_1", label: "Rough – very fast (60 MB)", bytes: 59_707_625,
+        sha256: "422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898" },
+];
+
+/// Online services that are set up for you: name, address and model.
+pub const SERVICES: [(&str, &str, &str); 2] = [
+    ("OpenAI", "https://api.openai.com/v1", "gpt-transcribe"),
+    ("Groq", "https://api.groq.com/openai/v1", "whisper-large-v3-turbo"),
+];
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum Engine {
+    Local { model: String },
+    /// Any service with an OpenAI-compatible interface.
+    Online { url: String, model: String },
+}
+
+/// The last choices made, to offer them again.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct Choices {
+    pub online: bool,
+    pub local_model: String,
+    pub url: String,
+    pub online_model: String,
+    /// A code such as "de". Empty: detect it.
+    pub language: String,
+}
+
+impl Default for Choices {
+    fn default() -> Self {
+        let (_, url, model) = SERVICES[0];
+        Self { online: false, local_model: LOCAL_MODELS[0].name.into(), url: url.into(),
+            online_model: model.into(), language: String::new() }
+    }
+}
+
+impl Choices {
+    pub fn engine(&self) -> Engine {
+        if self.online {
+            Engine::Online { url: self.url.trim().trim_end_matches('/').into(), model: self.online_model.trim().into() }
+        } else {
+            Engine::Local { model: self.local_model.clone() }
+        }
+    }
+}
+
+/// The host of an address that voices and keys may be sent to: encrypted, or on
+/// this computer.
+pub fn allowed_host(url: &str) -> Option<&str> {
+    let (scheme, rest) = url.split_once("://")?;
+    let host = rest.split(['/', '?', '#']).next().filter(|h| !h.is_empty() && !h.contains('@'))?;
+    let name = host.rsplit_once(':').map_or(host, |(name, _)| name);
+    (scheme == "https" || (scheme == "http" && ["localhost", "127.0.0.1", "[::1]"].contains(&name))).then_some(host)
+}
+
+/// Sent to the program on its input, so that a key is never visible to others.
+#[derive(Serialize, Deserialize)]
+pub struct Request {
+    pub session: PathBuf,
+    pub engine: Engine,
+    pub language: String,
+    /// A new key to remember for this service.
+    pub key: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(tag = "report", rename_all = "snake_case")]
+pub enum Report {
+    /// What is happening, and how much of it is done, from 0 to 1.
+    Progress { text: String, done: f32 },
+    /// The transcript has been saved.
+    Finished,
+    Failed { text: String },
+}
+
+/// A transcription in progress. Dropping it cancels it; what has been done is
+/// kept for the next attempt.
+pub struct Job {
+    pub session: PathBuf,
+    _child: Running,
+    reports: Receiver<Report>,
+}
+
+impl Job {
+    pub fn start(request: &Request) -> std::io::Result<Self> {
+        let beside = std::env::current_exe().ok().map(|path| path.with_file_name("pnp-transcribe"));
+        let program = std::env::var_os("PNP_TRANSCRIBE").map(PathBuf::from)
+            .or_else(|| beside.filter(|path| path.exists())).unwrap_or("pnp-transcribe".into());
+        let mut child = command(&program.to_string_lossy()).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
+        let (mut input, output) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
+        let child = Running(child);
+        writeln!(input, "{}", serde_json::to_string(request)?)?;
+        let (sender, reports) = channel();
+        thread::spawn(move || {
+            for line in BufReader::new(output).lines().map_while(Result::ok) {
+                if let Ok(report) = serde_json::from_str(&line) {
+                    let _ = sender.send(report);
+                }
+            }
+            let _ = sender.send(Report::Failed { text: "The transcription stopped unexpectedly.".into() });
+        });
+        Ok(Self { session: request.session.clone(), _child: child, reports })
+    }
+
+    pub fn next(&self) -> Option<Report> {
+        self.reports.try_recv().ok()
+    }
+}

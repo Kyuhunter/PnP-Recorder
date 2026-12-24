@@ -126,10 +126,41 @@ fn main() {
                 assert!(ui.get_default_title().starts_with("Curse of Strahd #8 - "));
                 ui.invoke_remove_campaign(); // refused, it has a session
                 assert_eq!(ui.get_campaign(), 1);
+                ui.invoke_open_transcribe();
+                assert!(ui.get_transcribe_asking() && !ui.get_transcribe_online());
+                shot("ask-local");
+                ui.set_transcribe_online(true);
+                ui.set_service(1);
+                ui.invoke_service_selected(1);
+                assert_eq!(ui.get_online_model(), "whisper-large-v3-turbo");
+                ui.set_service_key("sk-secret".into());
+                shot("ask-online");
+                ui.set_service_url("http://example.com/v1".into()); // not encrypted
+                ui.invoke_transcribe_closed(true);
+                assert!(ui.get_transcribe_asking() && ui.get_dialog_title() == "Please check the service");
+                press(Key::Return.into());
+                ui.set_service(1);
+                ui.invoke_service_selected(1);
+                ui.set_service_key("sk-secret".into());
+                ui.invoke_transcribe_closed(true);
+                assert!(!ui.get_transcribe_asking() && ui.get_service_key().is_empty() && ui.get_panel() == 1);
+            }
+            9 => {
+                assert_eq!(ui.get_transcribing(), "Transcribing – 50 %");
+                shot("transcribing");
+                send(WindowEvent::CloseRequested);
+                assert_eq!(ui.get_dialog_title(), "Still transcribing");
+                press(Key::Escape.into());
+            }
+            10 => {
+                assert_eq!((ui.get_transcript().row_count(), ui.get_transcribing().as_str()), (40, ""));
+                click(900.0, 560.0); // a line
+                assert!(ui.get_current_line() >= 0 && app.borrow_mut().position() > 0.0);
+                shot("transcript");
                 click(40.0, 20.0); // back to Record
             }
-            9 => click(95.0, 580.0),
-            10 => {
+            11 => click(95.0, 580.0),
+            12 => {
                 assert_eq!(ui.get_dialog_title(), "The Discord bot stopped recording"); // it crashed
                 assert!(app.borrow().is_recording() && ui.get_discord_mode() == 0);
                 assert!(!ui.get_discord_locked()); // the app can take over from the bot
@@ -137,7 +168,7 @@ fn main() {
                 press(Key::Return.into());
                 send(WindowEvent::CloseRequested);
             }
-            11 => {
+            13 => {
                 println!("quitting while recording");
                 players.clear();
                 press(Key::Return.into());

@@ -1,0 +1,54 @@
+import { Palette } from "std-widgets.slint";
+
+// One of several options of which exactly one is chosen, with room for details.
+export component Choice inherits Rectangle {
+    in property <string> text;
+    in property <bool> chosen;
+    in property <bool> enabled: true;
+    callback clicked;
+    height: 34px;
+    accessible-role: radio-button;
+    accessible-label: root.text;
+    accessible-checkable: true;
+    accessible-checked: root.chosen;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if (root.enabled) { root.clicked(); } }
+    focus := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if (event.text == " " || event.text == Key.Return) { root.clicked(); return accept; }
+            reject
+        }
+    }
+    area := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 16px;
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 18px;
+                height: 18px;
+                border-radius: 9px;
+                border-width: root.chosen ? 5px : 1px;
+                border-color: root.chosen ? Palette.accent-background
+                    : Palette.foreground.transparentize(focus.has-focus || area.has-hover ? 0% : 45%);
+                opacity: root.enabled ? 1 : 0.5;
+            }
+        }
+        Text {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            overflow: elide;
+            text: root.text;
+            color: Palette.foreground;
+            opacity: root.enabled ? 1 : 0.5;
+            vertical-alignment: center;
+        }
+        @children
+    }
+}

@@ -1,0 +1,200 @@
+//! Transcribes sessions with a simulated service.
+
+use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpListener;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Instant;
+
+use pnp_recorder::capture::TrackWriter;
+use pnp_recorder::flac::{BLOCK, RATE};
+use pnp_recorder::session::{Session, Track};
+use pnp_recorder::transcript::{Engine, Transcript, allowed_host};
+use pnp_transcribe::client::Client;
+use pnp_transcribe::local::save_checked;
+use pnp_transcribe::run;
+use pnp_transcribe::speech::{MAX_BLOCKS, Piece, Turn, assign, find_turns, is_sound, offsets, pack, seconds};
+
+/// Two people taking turns, given as (from, to, pitch) in seconds, and a muted one.
+fn session(name: &str) -> PathBuf {
+    let library = std::env::temp_dir().join(format!("pnp-transcribe-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&library);
+    let mut session = Session::create(&library, "Test", None).unwrap();
+    let tracks: [(&str, bool, &[(f64, f64, f64)]); 3] = [
+        ("Mic", false, &[(1.0, 3.0, 300.0), (9.0, 11.0, 300.0), (50.0, 52.0, 300.0)]),
+        ("Ben", false, &[(4.0, 8.0, 500.0)]),
+        ("Ana (Discord)", true, &[(1.0, 3.0, 300.0)]),
+    ];
+    for (i, (name, muted, tones)) in tracks.into_iter().enumerate() {
+        let file = format!("{i}.flac");
+        let mut writer = TrackWriter::create(&session.folder.join(&file), &session.folder.join(format!("{i}.peaks")),
+            Instant::now()).unwrap();
+        for block in 0..60 * 20 {
+            writer.append(Box::new(std::array::from_fn(|i| {
+                let time = (block * BLOCK + i / 2) as f64 / RATE as f64;
+                let tone = tones.iter().find(|(from, to, _)| (*from..*to).contains(&time));
+                tone.map_or(0, |(.., pitch)| ((time * pitch * std::f64::consts::TAU).sin() * 5000.0) as i16)
+            })));
+        }
+        assert_eq!(writer.finish(60.0), "");
+        session.tracks.push(Track { name: name.into(), file, volume: 1.0, muted, mic: i == 0 });
+    }
+    session.duration = Some(60.0);
+    session.save().unwrap();
+    session.folder
+}
+
+struct Seen {
+    head: String,
+    form: String,
+    samples: Vec<i16>,
+}
+
+/// Answers every request with the next status and the text "pitch 300" for a
+/// 300 Hz tone. With times, there is one segment per second.
+fn service(statuses: &'static [u16]) -> (String, Arc<Mutex<Vec<Seen>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let seen: Arc<Mutex<Vec<Seen>>> = Arc::default();
+    let log = seen.clone();
+    thread::spawn(move || for stream in listener.incoming() {
+        let (mut stream, log) = (stream.unwrap(), log.clone());
+        thread::spawn(move || {
+            let mut input = BufReader::new(stream.try_clone().unwrap());
+            let mut head = String::new();
+            while !head.ends_with("\r\n\r\n") {
+                if input.read_line(&mut head).unwrap() == 0 { return }
+            }
+            let length = head.to_lowercase().split("content-length: ").nth(1).unwrap()
+                .lines().next().unwrap().parse().unwrap();
+            let mut body = vec![0; length];
+            input.read_exact(&mut body).unwrap();
+            let start = body.windows(4).position(|w| w == b"RIFF").unwrap();
+            let size = u32::from_le_bytes(body[start + 40..start + 44].try_into().unwrap()) as usize;
+            assert_eq!(&body[start + 24..start + 28], 16000u32.to_le_bytes());
+            let samples: Vec<i16> = body[start + 44..][..size].chunks(2).map(|s| i16::from_le_bytes([s[0], s[1]])).collect();
+            let pitch = |samples: &[i16]| {
+                let rises = samples.windows(2).filter(|w| w[0] < 0 && w[1] >= 0).count();
+                (rises as f64 * 16000.0 / samples.len() as f64 / 100.0).round() as i32 * 100
+            };
+            let form = String::from_utf8_lossy(&body[..start]).into_owned();
+            let answer = if form.contains("verbose_json") {
+                let segments: Vec<_> = samples.chunks(16000).enumerate().filter(|(_, s)| pitch(s) > 0).map(|(i, s)|
+                    serde_json::json!({ "start": i, "end": i + 1, "text": format!(" {}", pitch(s)) })).collect();
+                serde_json::json!({ "segments": segments })
+            } else {
+                // Without the padding and the silence.
+                serde_json::json!({ "text": format!("pitch {}", pitch(&samples[8000..24000])) })
+            };
+            let status = {
+                let mut log = log.lock().unwrap();
+                log.push(Seen { head, form, samples });
+                statuses.get(log.len() - 1).copied().unwrap_or(200)
+            };
+            let answer = if status == 200 { answer } else { serde_json::json!({ "error": { "message": "Nope." } }) }.to_string();
+            let _ = write!(stream, "HTTP/1.1 {status} X\r\nRetry-After: 0.1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}", answer.len());
+        });
+    });
+    (url, seen)
+}
+
+fn online(url: &str, model: &str) -> Engine {
+    Engine::Online { url: url.into(), model: model.into() }
+}
+
+#[test]
+fn a_session_becomes_a_transcript_with_names_and_times() {
+    let folder = session("names");
+    let (url, seen) = service(&[500, 429]); // both are worth another try
+    let client = Client::new(&url, "gpt-transcribe", "de", Some("sk-test".into()));
+    let done = Mutex::new(Vec::new());
+    run(&folder, &client, &online(&url, "gpt-transcribe"), "de", &|p| done.lock().unwrap().push(p)).unwrap();
+    let transcript = Transcript::load(&folder).unwrap();
+    let lines: Vec<_> = transcript.lines.iter().map(|l| (l.start.round(), l.speaker.as_str(), l.text.as_str())).collect();
+    assert_eq!(lines, [(1.0, "Ana", "pitch 300"), (4.0, "Ben", "pitch 500"), (9.0, "Ana", "pitch 300"),
+        (50.0, "Ana", "pitch 300")]);
+    assert_eq!(done.lock().unwrap().last(), Some(&1.0));
+    let text = fs::read_to_string(folder.join("transcript.txt")).unwrap();
+    assert!(text.contains("] Ben: pitch 500\n"), "{text}");
+    assert!(!folder.join("transcript.partial").exists());
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 6);
+    for request in seen.iter() {
+        assert!(request.head.starts_with("POST /v1/audio/transcriptions ") && request.head.contains("Bearer sk-test"));
+        assert!(request.form.contains("name=\"languages[]\"\r\n\r\nde\r\n") && !request.form.contains("verbose_json"));
+        let loudest = request.samples.iter().map(|s| s.unsigned_abs()).max().unwrap();
+        assert!((18000..21000).contains(&loudest), "quiet speech is made louder: {loudest}");
+    }
+}
+
+#[test]
+fn an_interrupted_transcription_continues_where_it_stopped() {
+    let folder = session("resume");
+    let (url, seen) = service(&[200, 401, 401, 401]);
+    let engine = online(&url, "whisper-x");
+    let client = Client::new(&url, "whisper-x", "", None);
+    let error = run(&folder, &client, &engine, "", &|_| ()).unwrap_err();
+    assert_eq!(error, "The service rejected the API key. Nope.");
+    assert!(Transcript::load(&folder).is_none());
+    let before = seen.lock().unwrap().len();
+    assert_eq!(before, 2); // one for each person
+    run(&folder, &Client::new(&service(&[]).0, "whisper-x", "", None), &engine, "", &|_| ()).unwrap();
+    let transcript = Transcript::load(&folder).unwrap();
+    assert_eq!(transcript.lines.iter().map(|l| (l.start.round(), l.speaker.as_str())).collect::<Vec<_>>(),
+        [(1.0, "Ana"), (4.0, "Ben"), (9.0, "Ana"), (50.0, "Ana")]);
+    assert!(transcript.lines[1].text.contains("500 500 500"));
+    assert_eq!(seen.lock().unwrap().len(), before);
+}
+
+#[test]
+fn speech_is_found_and_split_sensibly() {
+    let mut peaks = vec![0.004f32; 200 * 20]; // a noisy microphone
+    peaks[100..160].fill(0.3);
+    peaks[165..200].fill(0.2); // after a short pause
+    peaks[300] = 0.5; // a click
+    peaks[1000..2400].fill(0.3); // 70 seconds without a break
+    peaks[1500] = 0.02;
+    let turns = find_turns(0, &peaks);
+    assert_eq!(turns[0], Turn { track: 0, start: 96, end: 204 });
+    assert!(turns[1..].iter().all(|t| t.blocks() <= MAX_BLOCKS) && turns.len() == 4, "{turns:?}");
+    assert_eq!((turns[1].start, turns[1].end, turns.last().unwrap().end), (996, 1500, 2404));
+    assert!(turns.windows(2).all(|t| t[0].end <= t[1].start));
+    assert_eq!(find_turns(0, &[0.0; 100]), []);
+    assert_eq!(pack(turns.clone(), false).len(), 4);
+}
+
+#[test]
+fn text_goes_to_the_right_turn() {
+    let turns: Vec<_> = [(0, 40), (100, 140), (200, 240)].map(|(start, end)| Turn { track: 0, start, end }).into();
+    let request = pack(turns, true).remove(0);
+    let at = offsets(&request);
+    assert_eq!((request.len(), at[1], seconds(40)), (3, 2.8, 2.0));
+    let piece = |start: f64, end: f64, text: &str| Piece { span: Some((start, end)), text: text.into() };
+    let pieces = [piece(0.0, 1.0, " a"), piece(1.0, 2.4, " b"), piece(2.5, 4.8, " c"), piece(at[2], 9.0, " d")];
+    assert_eq!(assign(&request, &pieces), ["a b", "c", "d"]);
+    assert_eq!(assign(&request[..1], &[Piece { span: None, text: " all ".into() }]), ["all"]);
+    assert!(is_sound("[Music]") && is_sound(" (laughs).") && is_sound("...") && !is_sound("(He) nods (twice)"));
+    assert!(!is_sound("Hallo [lacht]") && is_sound(""));
+}
+
+#[test]
+fn keys_and_voices_are_only_sent_encrypted() {
+    assert_eq!(allowed_host("https://api.openai.com/v1"), Some("api.openai.com"));
+    assert_eq!(allowed_host("http://localhost:8080/v1"), Some("localhost:8080"));
+    for bad in ["http://example.com/v1", "http://localhost.example.com", "https://a@b.com", "ftp://x", "example.com", "https://"] {
+        assert_eq!(allowed_host(bad), None, "{bad}");
+    }
+}
+
+#[test]
+fn damaged_downloads_are_refused() {
+    let path = std::env::temp_dir().join(format!("pnp-download-{}.bin", std::process::id()));
+    let sha = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"; // of "abc"
+    assert!(save_checked(&b"abd"[..], &path, 3, sha, &|_| ()).unwrap_err().contains("damaged"));
+    assert!(!path.exists() && !path.with_extension("part").exists());
+    save_checked(&b"abc"[..], &path, 3, sha, &|_| ()).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"abc");
+    fs::remove_file(path).unwrap();
+}

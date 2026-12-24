@@ -4071,6 +4071,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "pnp-transcribe"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "pnp-recorder",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2",
+ "ureq",
+]
+
+[[package]]
 name = "polling"
 version = "3.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

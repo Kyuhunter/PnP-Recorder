@@ -1,4 +1,7 @@
 import { Button, CheckBox, ComboBox, LineEdit, Palette, ScrollView, Slider, SpinBox, TextEdit } from "std-widgets.slint";
+import { Choice } from "choice.slint";
+import { LineItem, TranscribeDialog, TranscriptView } from "transcribe.slint";
+export { LineItem }
 
 export struct SourceItem {
     heading: string,
@@ -28,59 +31,6 @@ component Meter inherits Rectangle {
         width: max(10px, root.width * root.level);
         border-radius: 5px;
         background: root.clipping ? #e5484d : #2f9e78;
-    }
-}
-
-// One of several options of which exactly one is chosen, with room for details.
-component Choice inherits Rectangle {
-    in property <string> text;
-    in property <bool> chosen;
-    in property <bool> enabled: true;
-    callback clicked;
-    height: 34px;
-    accessible-role: radio-button;
-    accessible-label: root.text;
-    accessible-checkable: true;
-    accessible-checked: root.chosen;
-    accessible-enabled: root.enabled;
-    accessible-action-default => { if (root.enabled) { root.clicked(); } }
-    focus := FocusScope {
-        enabled: root.enabled;
-        key-pressed(event) => {
-            if (event.text == " " || event.text == Key.Return) { root.clicked(); return accept; }
-            reject
-        }
-    }
-    area := TouchArea {
-        enabled: root.enabled;
-        clicked => { root.clicked(); }
-    }
-    HorizontalLayout {
-        padding-left: 10px;
-        padding-right: 16px;
-        spacing: 12px;
-        VerticalLayout {
-            alignment: center;
-            Rectangle {
-                width: 18px;
-                height: 18px;
-                border-radius: 9px;
-                border-width: root.chosen ? 5px : 1px;
-                border-color: root.chosen ? Palette.accent-background
-                    : Palette.foreground.transparentize(focus.has-focus || area.has-hover ? 0% : 45%);
-                opacity: root.enabled ? 1 : 0.5;
-            }
-        }
-        Text {
-            horizontal-stretch: 1;
-            min-width: 0px;
-            overflow: elide;
-            text: root.text;
-            color: Palette.foreground;
-            opacity: root.enabled ? 1 : 0.5;
-            vertical-alignment: center;
-        }
-        @children
     }
 }
 
@@ -189,6 +139,29 @@ export component AppWindow inherits Window {
     callback move-to-trash;
 
     // Dialog
+    in-out property <int> panel; // 0: notes, 1: transcript
+    in property <[LineItem]> transcript;
+    in property <int> current-line: -1;
+    in property <string> transcript-model;
+    in property <string> transcribing; // what is happening, or empty
+    in property <float> transcribe-progress;
+    callback open-transcribe;
+    callback cancel-transcribe;
+    callback jump-line(int);
+    in-out property <bool> transcribe-asking;
+    in-out property <bool> transcribe-online;
+    in property <[string]> local-models;
+    in-out property <int> local-model;
+    in property <[string]> services;
+    in-out property <int> service;
+    in-out property <string> service-url;
+    in-out property <string> online-model;
+    in-out property <string> service-key;
+    in property <[string]> languages;
+    in-out property <int> language;
+    callback service-selected(int);
+    callback transcribe-closed(bool);
+
     in property <string> dialog-title;
     in property <string> dialog-text;
     in property <string> dialog-action; // empty: only an OK button
@@ -707,18 +680,54 @@ export component AppWindow inherits Window {
                                 }
                             }
                         }
-                        TextEdit {
+                        VerticalLayout {
                             horizontal-stretch: 1;
                             preferred-width: 0px;
-                            text <=> root.notes;
-                            placeholder-text: "Notes for this session";
-                            wrap: word-wrap;
-                            edited => { root.edited(root.session-title, root.notes); }
+                            spacing: 6px;
+                            HorizontalLayout {
+                                Tab { text: "Notes"; current: root.panel == 0; clicked => { root.panel = 0; } }
+                                Tab { text: "Transcript"; current: root.panel == 1; clicked => { root.panel = 1; } }
+                                Rectangle { horizontal-stretch: 1; }
+                                Button { text: "Transcribe…"; clicked => { root.open-transcribe(); } }
+                            }
+                            if root.panel == 0: TextEdit {
+                                vertical-stretch: 1;
+                                text <=> root.notes;
+                                placeholder-text: "Notes for this session";
+                                wrap: word-wrap;
+                                edited => { root.edited(root.session-title, root.notes); }
+                            }
+                            if root.panel == 1: TranscriptView {
+                                vertical-stretch: 1;
+                                lines: root.transcript;
+                                current: root.current-line;
+                                model: root.transcript-model;
+                                status: root.transcribing;
+                                progress: root.transcribe-progress;
+                                cancel => { root.cancel-transcribe(); }
+                                jump(i) => { root.jump-line(i); keys.focus(); }
+                            }
                         }
                     }
                 }
             }
         }
+    }
+
+    if root.transcribe-asking: TranscribeDialog {
+        online <=> root.transcribe-online;
+        local-models: root.local-models;
+        local-model <=> root.local-model;
+        services: root.services;
+        service <=> root.service;
+        url <=> root.service-url;
+        online-model <=> root.online-model;
+        key <=> root.service-key;
+        languages: root.languages;
+        language <=> root.language;
+        replaces: root.transcript.length > 0;
+        service-selected(i) => { root.service-selected(i); }
+        closed(confirmed) => { root.transcribe-closed(confirmed); keys.focus(); }
     }
 
     if root.asking: Rectangle {

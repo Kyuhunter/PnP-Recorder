@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::capture::Capture;
 use crate::flac::BLOCKS_PER_SEC;
-use crate::pipewire::Source;
+use crate::pipewire::{Kind, Source};
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Track {
@@ -19,6 +19,9 @@ pub struct Track {
     pub volume: f32,
     #[serde(default)]
     pub muted: bool,
+    /// Whether this is a microphone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mic: bool,
 }
 
 fn full_volume() -> f32 {
@@ -127,6 +130,16 @@ impl Session {
         self.duration.unwrap_or(0.0)
     }
 
+    /// Who is heard in a track. The bot knows the name of whoever uses the
+    /// microphone, because it records them too.
+    pub fn speaker<'a>(&'a self, track: &'a Track) -> &'a str {
+        if track.mic && self.tracks.iter().filter(|t| t.mic).count() == 1
+            && let Some(name) = self.tracks.iter().find_map(|t| t.name.strip_suffix(" (Discord)")) {
+            return name;
+        }
+        track.name.strip_suffix(" (Discord)").unwrap_or(&track.name)
+    }
+
     pub fn audio_path(&self, track: &Track) -> PathBuf {
         self.folder.join(&track.file)
     }
@@ -151,7 +164,8 @@ impl Session {
 
     fn add_track(&mut self, source: &Source) -> Track {
         let file = format!("{:02}-{}.flac", self.tracks.len() + 1, slug(&source.name));
-        let track = Track { name: source.name.clone(), file, volume: 1.0, muted: false };
+        let track = Track { name: source.name.clone(), file, volume: 1.0, muted: false,
+            mic: source.kind == Kind::Mic };
         self.tracks.push(track.clone());
         track
     }

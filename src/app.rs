@@ -17,11 +17,16 @@ use crate::pipewire::{DISCORD_KEY, Graph, Kind, Source, command};
 use crate::player::{Export, Player, codec};
 use crate::settings::{Settings, default_library, home};
 use crate::session::{Campaign, Recording, Session, Track, format_time};
+use crate::transcript::{self, Choices, Job, LOCAL_MODELS, Request, SERVICES, Transcript};
 use crate::waveform::{COLORS, LANE_HEIGHT, View, loudness};
 
 slint::include_modules!();
 
 const SPEEDS: [f64; 5] = [0.75, 1.0, 1.25, 1.5, 2.0];
+/// Languages to choose from. Models know many more, but detect those themselves.
+const LANGUAGES: [(&str, &str); 13] = [("", "Detect automatically"), ("en", "English"), ("de", "German"),
+    ("fr", "French"), ("es", "Spanish"), ("it", "Italian"), ("pt", "Portuguese"), ("nl", "Dutch"),
+    ("pl", "Polish"), ("sv", "Swedish"), ("cs", "Czech"), ("uk", "Ukrainian"), ("ja", "Japanese")];
 const TICK: Duration = Duration::from_millis(50);
 
 struct Row {
@@ -90,6 +95,9 @@ pub struct App {
     view: View,
     player: Player,
     save_due: Option<Instant>,
+    /// When each line of the shown transcript starts.
+    lines: Vec<f64>,
+    job: Option<Job>,
 
     dialogs: std::collections::VecDeque<(String, String, String, Dialog)>,
     picked: (Sender<Picked>, Receiver<Picked>),
@@ -100,6 +108,7 @@ pub struct App {
     session_model: Rc<VecModel<SessionItem>>,
     track_model: Rc<VecModel<TrackItem>>,
     marker_model: Rc<VecModel<MarkerItem>>,
+    line_model: Rc<VecModel<LineItem>>,
 }
 
 type Shared = Rc<RefCell<App>>;
@@ -128,6 +137,8 @@ impl App {
             view: View::new(1.0),
             player: Player::new(),
             save_due: None,
+            lines: Vec::new(),
+            job: None,
             dialogs: Default::default(),
             picked: channel(),
             picking: Default::default(),
@@ -136,6 +147,7 @@ impl App {
             session_model: Default::default(),
             track_model: Default::default(),
             marker_model: Default::default(),
+            line_model: Default::default(),
             settings,
         };
         window.set_sources(app.source_model.clone().into());
@@ -143,6 +155,11 @@ impl App {
         window.set_sessions(app.session_model.clone().into());
         window.set_tracks(app.track_model.clone().into());
         window.set_markers(app.marker_model.clone().into());
+        window.set_transcript(app.line_model.clone().into());
+        let list = |names: Vec<&str>| ModelRc::from(names.into_iter().map(SharedString::from).collect::<Vec<_>>().as_slice());
+        window.set_local_models(list(LOCAL_MODELS.iter().map(|m| m.label).collect()));
+        window.set_services(list(SERVICES.iter().map(|s| s.0).chain(["Other…"]).collect()));
+        window.set_languages(list(LANGUAGES.iter().map(|l| l.1).collect()));
 
         app.add_row(Source::discord());
         match app.settings.sources.clone() {
@@ -418,7 +435,7 @@ impl App {
                 if let Some(recording) = &mut self.recording {
                     let shown = if own { format!("{name} (Discord)") } else { name.clone() };
                     recording.session.tracks.push(Track { name: shown, file, volume: 1.0,
-                        muted: own && mic });
+                        muted: own && mic, mic: false });
                     self.save_recording();
                 }
                 self.bot.players.push(Voice { name, own, peak: 0.0, shown_level: 0.0 });
@@ -710,8 +727,127 @@ impl App {
             }).collect()
         }));
         self.show_markers();
+        self.show_transcript();
         self.show_timeline();
         self.show_playback();
+    }
+
+    // -- transcript -------------------------------------------------------
+
+    fn show_transcript(&mut self) {
+        let session = self.current.and_then(|i| self.sessions.get(i));
+        let transcript = session.and_then(|s| Transcript::load(&s.folder)).unwrap_or_default();
+        self.lines = transcript.lines.iter().map(|line| line.start).collect();
+        let color = |speaker: &str| {
+            let index = session.and_then(|s| s.tracks.iter().position(|t| s.speaker(t) == speaker)).unwrap_or(0);
+            let (r, g, b) = COLORS[index % COLORS.len()];
+            Color::from_rgb_u8(r, g, b)
+        };
+        self.line_model.set_vec(transcript.lines.iter().map(|line| LineItem {
+            time: format_time(line.start).into(), color: color(&line.speaker),
+            speaker: line.speaker.as_str().into(), text: line.text.as_str().into(),
+        }).collect::<Vec<_>>());
+        self.window().set_transcript_model(transcript.model.into());
+    }
+
+    pub fn open_transcribe(&mut self) {
+        if self.current.is_none() {
+            return;
+        }
+        if self.job.is_some() {
+            self.window().set_panel(1);
+            return self.message("Already transcribing", "Please wait for it to finish, or cancel it first.");
+        }
+        let choices = &self.settings.transcribe;
+        let window = self.window();
+        let at = |position: Option<usize>, other: usize| position.unwrap_or(other) as i32;
+        window.set_transcribe_online(choices.online);
+        window.set_local_model(at(LOCAL_MODELS.iter().position(|m| m.name == choices.local_model), 0));
+        window.set_service(at(SERVICES.iter().position(|s| s.1 == choices.url), SERVICES.len()));
+        window.set_service_url(choices.url.as_str().into());
+        window.set_online_model(choices.online_model.as_str().into());
+        window.set_language(at(LANGUAGES.iter().position(|l| l.0 == choices.language), 0));
+        window.set_service_key("".into());
+        window.set_transcribe_asking(true);
+    }
+
+    pub fn select_service(&mut self, index: usize) {
+        let (_, url, model) = SERVICES.get(index).copied().unwrap_or_default();
+        self.window().set_service_url(url.into());
+        self.window().set_online_model(model.into());
+        self.window().set_service_key("".into()); // it belongs to the other service
+    }
+
+    pub fn transcribe_closed(&mut self, confirmed: bool) {
+        let window = self.window();
+        let key = window.get_service_key().trim().to_owned();
+        window.set_service_key("".into());
+        if !confirmed {
+            return window.set_transcribe_asking(false);
+        }
+        let pick = |index: i32, count: usize| (index.max(0) as usize).min(count - 1);
+        let choices = Choices {
+            online: window.get_transcribe_online(),
+            local_model: LOCAL_MODELS[pick(window.get_local_model(), LOCAL_MODELS.len())].name.into(),
+            url: window.get_service_url().trim().into(),
+            online_model: window.get_online_model().trim().into(),
+            language: LANGUAGES[pick(window.get_language(), LANGUAGES.len())].0.into(),
+        };
+        if choices.online && (choices.online_model.is_empty() || transcript::allowed_host(&choices.url).is_none()) {
+            window.set_service_key(key.into()); // the dialog stays open below the message
+            return self.message("Please check the service", "It needs a model and an address that starts with https://.");
+        }
+        window.set_transcribe_asking(false);
+        self.settings.transcribe = choices;
+        self.save_settings();
+        self.save_now(); // the transcription reads which tracks are muted
+        let choices = &self.settings.transcribe;
+        let Some(session) = self.current.and_then(|i| self.sessions.get(i)) else { return };
+        let key = Some(key).filter(|key| choices.online && !key.is_empty());
+        let request = Request { session: session.folder.clone(), engine: choices.engine(),
+            language: choices.language.clone(), key };
+        match Job::start(&request) {
+            Ok(job) => {
+                self.job = Some(job);
+                window.set_panel(1);
+                window.set_transcribe_progress(0.0);
+                window.set_transcribing("Starting…".into());
+            }
+            Err(error) => self.message("Can't transcribe", &format!("pnp-transcribe could not be started: {error}")),
+        }
+    }
+
+    pub fn cancel_transcribe(&mut self) {
+        self.job = None;
+        self.window().set_transcribing("".into());
+    }
+
+    fn follow_job(&mut self) {
+        while let Some(report) = self.job.as_ref().and_then(Job::next) {
+            match report {
+                transcript::Report::Progress { text, done } => {
+                    let folder = &self.job.as_ref().unwrap().session;
+                    let here = self.current.and_then(|i| self.sessions.get(i)).is_some_and(|s| s.folder == *folder);
+                    let which = if here { "" } else { " another session" };
+                    self.window().set_transcribing(format!("{text}{which} – {:.0} %", done * 100.0).into());
+                    self.window().set_transcribe_progress(done);
+                }
+                transcript::Report::Finished => {
+                    self.cancel_transcribe();
+                    self.show_transcript();
+                }
+                transcript::Report::Failed { text } => {
+                    self.cancel_transcribe();
+                    self.message("The transcription stopped", &text);
+                }
+            }
+        }
+    }
+
+    pub fn jump_line(&mut self, index: usize) {
+        if let Some(start) = self.lines.get(index) {
+            self.seek(*start);
+        }
     }
 
     fn session(&mut self) -> Option<&mut Session> {
@@ -870,6 +1006,7 @@ impl App {
         let length = self.current.and_then(|i| self.sessions.get(i)).map_or(0.0, Session::length);
         let window = self.window();
         window.set_playing(playing);
+        window.set_current_line(self.lines.partition_point(|start| *start <= position + 0.05) as i32 - 1);
         window.set_playhead(if self.current.is_some() { self.view.fraction_of(position) } else { -1.0 });
         window.set_time(format!("{} / {}", format_time(position), format_time(length)).into());
     }
@@ -926,6 +1063,13 @@ impl App {
             }
             return false;
         }
+        if self.job.is_some() {
+            if !self.dialogs.iter().any(|(.., d)| matches!(d, Dialog::Quit)) {
+                self.ask("Still transcribing", "Quit anyway? What is done so far is kept, and used when you \
+                    transcribe this session with the same settings again.", "Quit", Dialog::Quit);
+            }
+            return false;
+        }
         true
     }
 
@@ -935,6 +1079,7 @@ impl App {
         self.save_now();
         self.player.pause();
         self.bot.link = None;
+        self.job = None;
         self.rows.clear();
         self.graph.close();
         let _ = slint::quit_event_loop();
@@ -1023,6 +1168,9 @@ impl App {
         let Some(folder) = self.session().map(|s| s.folder.clone()) else { return };
         self.save_now();
         self.player.load(None);
+        if self.job.as_ref().is_some_and(|job| job.session == folder) {
+            self.cancel_transcribe();
+        }
         match command("gio").arg("trash").arg("--").arg(&folder).stderr(Stdio::piped()).output() {
             Ok(output) if output.status.success() => {}
             Ok(output) => self.message("Can't move to trash", &String::from_utf8_lossy(&output.stderr)),
@@ -1035,6 +1183,7 @@ impl App {
 
     pub fn tick(&mut self) {
         self.follow_bot();
+        self.follow_job();
         self.show_sources();
         while let Ok(picked) = self.picked.1.try_recv() {
             self.picked(picked);
@@ -1150,6 +1299,11 @@ fn connect(window: &AppWindow, app: &Shared) {
     });
     on!(on_rename_marker, |app, index, text| app.rename_marker(index as usize, &text));
     on!(on_remove_marker, |app, index| app.remove_marker(index as usize));
+    on!(on_open_transcribe, |app| app.open_transcribe());
+    on!(on_service_selected, |app, index| app.select_service(index as usize));
+    on!(on_transcribe_closed, |app, confirmed| app.transcribe_closed(confirmed));
+    on!(on_cancel_transcribe, |app| app.cancel_transcribe());
+    on!(on_jump_line, |app, index| app.jump_line(index as usize));
     on!(on_export_mix, |app| app.choose_export());
     on!(on_open_folder, |app| if let Some(session) = app.session() {
         let folder = session.folder.clone();
