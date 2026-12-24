@@ -92,6 +92,7 @@ The bot also works without the recorder's window:
 
 On the Review tab, click **Transcribe…**. Every track is transcribed on its own, so
 the transcript shows who said what. Click a line to hear it. Muted tracks are left out.
+The language is set to German at first; the app remembers what you choose.
 
 **On this computer:** the audio stays with you. Install the speech engine
 ([whisper.cpp](https://github.com/ggml-org/whisper.cpp)) once:

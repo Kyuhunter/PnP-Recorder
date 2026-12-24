@@ -128,6 +128,7 @@ fn main() {
                 assert_eq!(ui.get_campaign(), 1);
                 ui.invoke_open_transcribe();
                 assert!(ui.get_transcribe_asking() && !ui.get_transcribe_online());
+                assert_eq!(ui.get_languages().row_data(ui.get_language() as usize).unwrap(), "German");
                 shot("ask-local");
                 ui.set_transcribe_online(true);
                 ui.set_service(1);

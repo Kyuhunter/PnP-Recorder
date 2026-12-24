@@ -91,7 +91,7 @@ impl Default for Choices {
     fn default() -> Self {
         let (_, url, model) = SERVICES[0];
         Self { online: false, local_model: LOCAL_MODELS[0].name.into(), url: url.into(),
-            online_model: model.into(), language: String::new() }
+            online_model: model.into(), language: "de".into() }
     }
 }
 
