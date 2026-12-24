@@ -33,9 +33,11 @@ pub fn ask(url: &str, model: &str, key: Option<&str>, prompt: &Prompt) -> Result
 
 fn read(answer: &Value, prompt: &Prompt) -> Result<String, String> {
     let choice = &answer["choices"][0];
-    let text = match answer["content"].as_array() {
+    // Claude's and Mistral's models put their thoughts and the text into separate parts.
+    let content = if choice.is_null() { &answer["content"] } else { &choice["message"]["content"] };
+    let text = match content.as_array() {
         Some(parts) => parts.iter().filter(|p| p["type"] == "text").filter_map(|p| p["text"].as_str()).collect(),
-        None => choice["message"]["content"].as_str().unwrap_or("").to_owned(),
+        None => content.as_str().unwrap_or("").to_owned(),
     };
     match answer["stop_reason"].as_str().or(choice["finish_reason"].as_str()) {
         Some("max_tokens" | "length" | "model_context_window_exceeded") =>

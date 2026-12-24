@@ -53,13 +53,20 @@ impl Client {
         !self.model.starts_with("gpt-")
     }
 
+    /// Mistral's models take some settings in a different way.
+    fn is_voxtral(&self) -> bool {
+        self.model.starts_with("voxtral")
+    }
+
     fn form(&self, wav: &[u8]) -> (String, Vec<u8>) {
         let boundary = "pnp-recorder-7d1f0c3b9a";
         let mut body = Vec::with_capacity(wav.len() + 1000);
         let mut field = |name: &str, value: &str| body.extend(format!(
             "--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n").bytes());
         field("model", &self.model);
-        if self.has_times() {
+        if self.is_voxtral() {
+            field("timestamp_granularities", "segment");
+        } else if self.has_times() {
             field("response_format", "verbose_json");
         }
         if !self.language.is_empty() {
@@ -67,6 +74,8 @@ impl Client {
         }
         if self.model.starts_with("gpt-transcribe") {
             self.names.iter().for_each(|name| field("keywords[]", name));
+        } else if self.is_voxtral() {
+            self.names.iter().for_each(|name| field("context_bias", name));
         } else if !self.names.is_empty() {
             field("prompt", &format!("{}.", self.names.join(", ")));
         }
@@ -107,7 +116,8 @@ pub fn post(agent: &ureq::Agent, url: &str, headers: &[(&str, &str)], body: &[u8
                 if status == 200 {
                     return Ok(json);
                 }
-                let detail = json["error"]["message"].as_str().or(json["error"].as_str()).unwrap_or("");
+                let detail = [&json["error"]["message"], &json["error"], &json["message"], &json["detail"]]
+                    .into_iter().find_map(Value::as_str).unwrap_or("");
                 let error = match status {
                     401 | 403 => format!("The service rejected the API key. {detail}"),
                     404 => format!("The service doesn't know this address or model. {detail}"),
@@ -131,7 +141,7 @@ pub fn post(agent: &ureq::Agent, url: &str, headers: &[(&str, &str)], body: &[u8
 }
 
 fn pieces(json: &Value) -> Option<Vec<Piece>> {
-    let Some(segments) = json["segments"].as_array() else {
+    let Some(segments) = json["segments"].as_array().filter(|segments| !segments.is_empty()) else {
         return Some(vec![Piece { span: None, text: json["text"].as_str()?.into() }]);
     };
     Some(segments.iter().filter(|segment| {

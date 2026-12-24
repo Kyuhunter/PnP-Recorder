@@ -87,9 +87,10 @@ pub const LOCAL_MODELS: [LocalModel; 3] = [
 ];
 
 /// Online services that are set up for you: name, address and model.
-pub const SERVICES: [(&str, &str, &str); 2] = [
+pub const SERVICES: [(&str, &str, &str); 3] = [
     ("OpenAI", "https://api.openai.com/v1", "gpt-transcribe"),
     ("Groq", "https://api.groq.com/openai/v1", "whisper-large-v3-turbo"),
+    ("Mistral", "https://api.mistral.ai/v1", "voxtral-small-transcribe-3-1"),
 ];
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]

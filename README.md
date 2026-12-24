@@ -111,7 +111,7 @@ one longer than the session took. The fast model uses about 350 MB of memory, th
 only while it works.
 
 **With an online service:** everyone's voices are sent to the service you choose, and it
-may charge you. Ask your players first. OpenAI and Groq are set up for you. **Other…**
+may charge you. Ask your players first. OpenAI, Groq and Mistral are set up for you. **Other…**
 takes any service with an OpenAI-compatible interface. You need an API key, which is
 kept in your password store.
 
@@ -130,7 +130,7 @@ You decide what the language model is told:
 It also gets your notes and markers and, if you like, the summary of the session before. You
 can edit the result.
 
-Claude, OpenAI and Groq are set up for you and need an API key. They receive the text, but no
+Claude, OpenAI, Groq and Mistral are set up for you and need an API key. They receive the text, but no
 audio. Ask your players first. To keep everything on your computer, use
 [Ollama](https://ollama.com). A long session needs a model with a large context (try
 `OLLAMA_CONTEXT_LENGTH=65536`), which takes several GB of memory.

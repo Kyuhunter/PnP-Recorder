@@ -238,6 +238,8 @@ fn summaries_come_from_either_kind_of_service() {
         r#"{"choices": [{"message": {"content": "<think>hm</think>\nThey lost."}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 1010}}"#,
         r#"{"choices": [{"message": {"content": "They"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 300}}"#,
         r#"{"choices": [{"message": {"content": ""}, "finish_reason": "stop"}]}"#,
+        r#"{"choices": [{"message": {"content": [{"type": "thinking", "thinking": [{"type": "text", "text": "hm"}]},
+            {"type": "text", "text": "They fled."}]}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 1010}}"#,
     ]);
     let claude = format!("{url}/anthropic/v1");
     assert_eq!(ask(&claude, "claude-x", Some("sk-a"), &prompt).unwrap(), "They won.");
@@ -251,6 +253,7 @@ fn summaries_come_from_either_kind_of_service() {
     assert!(request.starts_with("POST /v1/chat/completions ") && !request.to_lowercase().contains("authorization"), "{request}");
     assert!(ask(&other, "x", None, &prompt).unwrap_err().contains("only read a part"));
     assert!(ask(&other, "x", None, &prompt).unwrap_err().contains("nothing"));
+    assert_eq!(ask(&other, "mistral-x", Some("k"), &prompt).unwrap(), "They fled.");
 }
 
 #[test]
@@ -258,10 +261,27 @@ fn names_are_passed_on_as_hints() {
     let folder = session("names");
     let names: Vec<String> = ["Strahd", "a <b>", "Barovia"].into_iter().map(Into::into).chain((0..200).map(|i| format!("Name {i}"))).collect();
     for (model, hint) in [("whisper-x", "name=\"prompt\"\r\n\r\nStrahd, Barovia, Name 0, "),
-        ("gpt-transcribe", "name=\"keywords[]\"\r\n\r\nBarovia\r\n")] {
+        ("gpt-transcribe", "name=\"keywords[]\"\r\n\r\nBarovia\r\n"),
+        ("voxtral-x", "name=\"context_bias\"\r\n\r\nBarovia\r\n")] {
         let (url, seen) = service(&[]);
         run(&folder, &Client::new(&url, model, "de", None).expect(&names), &online(&url, model), "de", &|_| ()).unwrap();
         let seen = seen.lock().unwrap();
         assert!(seen[0].form.contains(hint) && !seen[0].form.contains("<b>") && !seen[0].form.contains("Name 100"), "{}", seen[0].form);
     }
+}
+
+#[test]
+fn mistral_gets_what_it_understands() {
+    let (url, seen) = answers(&[
+        r#"{"model": "x", "text": "One. Two.", "language": null, "segments": [{"text": "One.", "start": 0.1, "end": 0.9},
+            {"text": " Two.", "start": 1.0, "end": 1.5}], "usage": {}}"#,
+        r#"{"model": "x", "text": "One.", "language": null, "segments": [], "usage": {}}"#,
+    ]);
+    let client = Client::new(&format!("{url}/v1"), "voxtral-x", "de", Some("k".into()));
+    let pieces = client.transcribe(b"RIFF").unwrap();
+    assert_eq!(pieces.iter().map(|p| p.span).collect::<Vec<_>>(), [Some((0.1, 0.9)), Some((1.0, 1.5))]);
+    let request = seen.recv().unwrap();
+    assert!(request.contains("name=\"timestamp_granularities\"\r\n\r\nsegment\r\n"), "{request}");
+    assert!(request.contains("name=\"language\"\r\n\r\nde\r\n") && !request.contains("response_format"), "{request}");
+    assert_eq!(client.transcribe(b"RIFF").unwrap()[0].text, "One."); // the text isn't lost without segments
 }
