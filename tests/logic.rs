@@ -1,8 +1,9 @@
 use std::fs;
 
 use pnp_recorder::capture::to_half;
+use pnp_recorder::cleanup::{Mode, Rule, audio, is_gone};
 use pnp_recorder::pipewire::{AppProps, Node, Source, classify, plan_links};
-use pnp_recorder::session::{Campaign, Session, Track, format_time};
+use pnp_recorder::session::{Campaign, Session, Track, days_ago, format_time};
 use pnp_recorder::waveform::View;
 
 fn stream(app: &str, binary: &str) -> Node {
@@ -128,5 +129,47 @@ fn given_names_are_kept_for_the_next_session() {
     next.rename_track(1, "");
     next.rename_track(0, "Me");
     assert_eq!(speakers(&next), ["Me", "Ana"]);
+    fs::remove_dir_all(library).unwrap();
+}
+
+#[test]
+fn only_audio_that_is_due_is_deleted() {
+    let library = std::env::temp_dir().join(format!("pnp-cleanup-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&library);
+    let add = |title: &str, campaign: &str, created: String, keep: bool| {
+        let campaign = (!campaign.is_empty()).then(|| Campaign { name: campaign.into(), number: 1 });
+        let mut session = Session::create(&library, title, campaign).unwrap();
+        (session.created, session.keep_audio) = (created, keep);
+        for file in ["1.flac", "../outside.flac", "session.json", "missing.flac"] {
+            session.tracks.push(Track::new("A", file.into(), String::new()));
+        }
+        fs::write(session.folder.join("1.flac"), "audio").unwrap();
+        session.save().unwrap();
+    };
+    fs::create_dir_all(&library).unwrap();
+    fs::write(library.join("outside.flac"), "not ours").unwrap();
+    for (i, days) in [0, 5, 29, 31, 400].into_iter().enumerate() {
+        add(&format!("S{i}"), "Strahd", days_ago(days), i == 3);
+        add(&format!("A{i}"), if i < 2 { "Avernus" } else { "" }, days_ago(days), false);
+    }
+    add("undated", "", String::new(), false);
+    let due = |mode, days, sessions| {
+        let due = Rule { mode, days, sessions }.due(Session::list(&library));
+        let mut titles: Vec<_> = due.iter().map(|s| s.title.clone()).collect();
+        titles.sort();
+        titles
+    };
+    assert!(due(Mode::Never, 1, 1).is_empty() && Rule::default().mode == Mode::Never);
+    assert_eq!(due(Mode::Days, 30, 1), ["A3", "A4", "S4"]); // S3 is protected
+    assert_eq!(due(Mode::Sessions, 1, 2), ["S2", "S4"]);
+    assert_eq!(due(Mode::Sessions, 1, 0), ["A1", "S1", "S2", "S4"]); // never the latest
+
+    let session = Session::list(&library).remove(0);
+    assert_eq!(audio(&session), [session.folder.join("1.flac")]); // nothing else is ever touched
+    fs::remove_file(session.folder.join("1.flac")).unwrap();
+    fs::remove_file(library.join("outside.flac")).unwrap();
+    let mut session = Session::load(&session.folder).unwrap();
+    session.tracks.retain(|t| t.file.ends_with("flac"));
+    assert!(is_gone(&session) && audio(&session).is_empty());
     fs::remove_dir_all(library).unwrap();
 }

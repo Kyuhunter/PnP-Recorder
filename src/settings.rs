@@ -6,6 +6,7 @@ use std::process::Stdio;
 
 use serde::{Deserialize, Serialize};
 
+use crate::cleanup::Rule;
 use crate::pipewire::command;
 use crate::transcript::Choices;
 
@@ -23,6 +24,9 @@ pub struct Settings {
     pub bot_channel: Option<u64>,
     #[serde(default)]
     pub transcribe: Choices,
+    /// When to delete old audio.
+    #[serde(default)]
+    pub cleanup: Rule,
     /// Selected sources as (key, name). None until the first choice is made.
     pub sources: Option<Vec<(String, String)>>,
 }

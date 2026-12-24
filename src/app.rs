@@ -13,6 +13,7 @@ use slint::{Color, CloseRequestResponse, ComponentHandle, Model, ModelRc, Shared
 
 use crate::bot::{Link, Order, Report, VoiceChannel, clock};
 use crate::capture::Capture;
+use crate::cleanup::{self, Mode, Rule};
 use crate::pipewire::{DISCORD_KEY, Graph, Kind, Source, command};
 use crate::player::{Export, Player, codec};
 use crate::settings::{Settings, default_library, home};
@@ -177,6 +178,8 @@ impl App {
         if app.settings.bot {
             app.set_bot(true);
         }
+        app.show_rule();
+        app.clean_up();
         app.reload(None);
         app.tick();
         let app = Rc::new(RefCell::new(app));
@@ -658,6 +661,7 @@ impl App {
         }
         self.info_due = Instant::now();
         self.show_sources();
+        self.clean_up();
         self.reload(Some(&session.folder));
     }
 
@@ -727,6 +731,8 @@ impl App {
         window.set_current_session(index.map_or(-1, |i| i as i32));
         window.set_session_title(session.map_or("", |s| &s.title).into());
         window.set_notes(session.map_or("", |s| &s.notes).into());
+        window.set_keep_audio(session.is_some_and(|s| s.keep_audio));
+        window.set_audio_gone(session.is_some_and(cleanup::is_gone));
         self.track_model.set_vec(session.map_or(Vec::new(), |s| {
             s.tracks.iter().enumerate().map(|(i, track)| {
                 let (r, g, b) = COLORS[i % COLORS.len()];
@@ -1021,6 +1027,9 @@ impl App {
     // -- playback ---------------------------------------------------------
 
     pub fn toggle_play(&mut self) {
+        if self.window().get_audio_gone() {
+            return;
+        }
         if self.player.playing() { self.player.pause() } else { self.player.play() }
         self.show_playback();
     }
@@ -1182,6 +1191,14 @@ impl App {
                 self.save_settings();
                 self.save_now();
                 self.library = folder;
+                if !self.due(self.settings.cleanup).is_empty() {
+                    // It was chosen without these sessions in mind.
+                    self.settings.cleanup.mode = Mode::Never;
+                    self.save_settings();
+                    self.show_rule();
+                    self.message("Automatic deletion is off now",
+                        "It would have deleted audio in the new folder. You can turn it on again on the Record tab.");
+                }
                 self.show_info();
                 self.reload(None);
             }
@@ -1220,12 +1237,83 @@ impl App {
         if self.job.as_ref().is_some_and(|job| job.session == folder) {
             self.cancel_transcribe();
         }
-        match command("gio").arg("trash").arg("--").arg(&folder).stderr(Stdio::piped()).output() {
-            Ok(output) if output.status.success() => {}
-            Ok(output) => self.message("Can't move to trash", &String::from_utf8_lossy(&output.stderr)),
-            Err(error) => self.message("Can't move to trash", &error.to_string()),
+        if let Err(error) = cleanup::trash(&[folder]) {
+            self.message("Can't move to trash", &error);
         }
         self.reload(None);
+    }
+
+    // -- automatic deletion -------------------------------------------------
+
+    /// The sessions whose audio a rule would delete now.
+    fn due(&self, rule: Rule) -> Vec<Session> {
+        let recording = self.recording.as_ref().map(|r| &r.session.folder);
+        let transcribing = self.job.as_ref().map(|job| &job.session);
+        let mut due = rule.due(Session::list(&self.library));
+        due.retain(|s| Some(&s.folder) != recording && Some(&s.folder) != transcribing);
+        due
+    }
+
+    /// Delete what is due. The list of sessions has to be loaded again afterwards.
+    fn clean_up(&mut self) {
+        self.save_now();
+        let due = self.due(self.settings.cleanup);
+        if due.is_empty() {
+            return;
+        }
+        self.player.load(None);
+        for session in due {
+            if let Err(error) = cleanup::trash(&cleanup::audio(&session)) {
+                // Probably the same for all others.
+                return self.message("Can't delete old audio", &format!("{}: {error}", session.title));
+            }
+        }
+    }
+
+    fn show_rule(&self) {
+        self.window().set_cleanup_summary(self.settings.cleanup.summary().into());
+    }
+
+    pub fn open_cleanup(&mut self) {
+        self.save_now();
+        let (rule, window) = (self.settings.cleanup, self.window());
+        window.set_cleanup_mode(rule.mode as i32);
+        window.set_cleanup_days(rule.days as i32);
+        window.set_cleanup_sessions(rule.sessions as i32);
+        self.cleanup_edited();
+        window.set_cleanup_asking(true);
+    }
+
+    fn chosen_rule(&self) -> Rule {
+        let window = self.window();
+        Rule {
+            mode: match window.get_cleanup_mode() { 1 => Mode::Days, 2 => Mode::Sessions, _ => Mode::Never },
+            days: window.get_cleanup_days().max(1) as u32,
+            sessions: window.get_cleanup_sessions().max(1) as u32,
+        }
+    }
+
+    pub fn cleanup_edited(&mut self) {
+        self.window().set_cleanup_effect(cleanup::describe(&self.due(self.chosen_rule())).into());
+    }
+
+    pub fn cleanup_closed(&mut self, confirmed: bool) {
+        self.window().set_cleanup_asking(false);
+        if confirmed {
+            self.settings.cleanup = self.chosen_rule();
+            self.save_settings();
+            self.show_rule();
+            self.clean_up();
+            self.reload(None);
+        }
+    }
+
+    pub fn keep_audio(&mut self, keep: bool) {
+        if let Some(session) = self.session() {
+            session.keep_audio = keep;
+            self.save_soon();
+            self.save_now();
+        }
     }
 
     // -- regular updates --------------------------------------------------
@@ -1272,7 +1360,8 @@ fn session_item(session: &Session) -> SessionItem {
     let when = session.created.replace('T', " ");
     let when = when.get(..16).unwrap_or(&when);
     SessionItem { title: session.title.as_str().into(),
-        details: format!("{when} · {}", format_time(session.length())).into() }
+        details: if cleanup::is_gone(session) { format!("{when} · audio deleted") }
+            else { format!("{when} · {}", format_time(session.length())) }.into() }
 }
 
 /// Set a row only if it changed, to avoid needless redraws.
@@ -1348,6 +1437,10 @@ fn connect(window: &AppWindow, app: &Shared) {
     });
     on!(on_rename_marker, |app, index, text| app.rename_marker(index as usize, &text));
     on!(on_remove_marker, |app, index| app.remove_marker(index as usize));
+    on!(on_open_cleanup, |app| app.open_cleanup());
+    on!(on_cleanup_edited, |app| app.cleanup_edited());
+    on!(on_cleanup_closed, |app, confirmed| app.cleanup_closed(confirmed));
+    on!(on_keep_audio_toggled, |app, keep| app.keep_audio(keep));
     on!(on_rename_track, |app, index, name| app.rename_track(index as usize, &name));
     on!(on_open_transcribe, |app| app.open_transcribe());
     on!(on_service_selected, |app, index| app.select_service(index as usize));

@@ -1,5 +1,6 @@
 import { Button, CheckBox, ComboBox, LineEdit, Palette, ScrollView, Slider, SpinBox, TextEdit } from "std-widgets.slint";
 import { Choice } from "choice.slint";
+import { CleanupDialog } from "cleanup.slint";
 import { LineItem, TranscribeDialog, TranscriptView } from "transcribe.slint";
 export { LineItem }
 
@@ -139,6 +140,15 @@ export component AppWindow inherits Window {
     callback toggle-recording;
     callback mark(string);
     callback choose-folder;
+    in property <string> cleanup-summary: "off";
+    in-out property <bool> cleanup-asking;
+    in-out property <int> cleanup-mode;
+    in-out property <int> cleanup-days: 1;
+    in-out property <int> cleanup-sessions: 1;
+    in property <string> cleanup-effect;
+    callback open-cleanup;
+    callback cleanup-edited;
+    callback cleanup-closed(bool);
 
     // Review
     in property <[SessionItem]> sessions;
@@ -148,6 +158,9 @@ export component AppWindow inherits Window {
     in property <int> current-session: -1;
     in-out property <string> session-title;
     in-out property <string> notes;
+    in-out property <bool> keep-audio;
+    in property <bool> audio-gone;
+    callback keep-audio-toggled(bool);
     in property <[TrackItem]> tracks;
     in property <[image]> waves;
     in property <[Tick]> ticks;
@@ -455,6 +468,10 @@ export component AppWindow inherits Window {
                         vertical-alignment: center;
                     }
                     Button {
+                        text: "Automatic deletion: " + root.cleanup-summary;
+                        clicked => { root.open-cleanup(); }
+                    }
+                    Button {
                         text: "Change folder…";
                         enabled: !root.recording;
                         clicked => { root.choose-folder(); }
@@ -522,10 +539,25 @@ export component AppWindow inherits Window {
                 }
                 if root.sessions.length > 0: VerticalLayout {
                     spacing: 8px;
-                    LineEdit {
-                        text <=> root.session-title;
-                        font-size: 18px;
-                        edited => { root.edited(root.session-title, root.notes); }
+                    HorizontalLayout {
+                        spacing: 12px;
+                        LineEdit {
+                            horizontal-stretch: 1;
+                            text <=> root.session-title;
+                            font-size: 18px;
+                            edited => { root.edited(root.session-title, root.notes); }
+                        }
+                        if root.audio-gone: Text {
+                            text: "Audio deleted";
+                            color: Palette.foreground;
+                            opacity: 0.7;
+                            vertical-alignment: center;
+                        }
+                        if !root.audio-gone && root.cleanup-summary != "off": CheckBox {
+                            text: "Keep audio";
+                            checked <=> root.keep-audio;
+                            toggled => { root.keep-audio-toggled(self.checked); keys.focus(); }
+                        }
                     }
                     lanes := ScrollView {
                         vertical-stretch: 3;
@@ -656,6 +688,7 @@ export component AppWindow inherits Window {
                             width: 90px;
                             primary: true;
                             text: root.playing ? "Pause" : "Play";
+                            enabled: !root.audio-gone;
                             clicked => { root.toggle-play(); keys.focus(); }
                         }
                         Button { text: "−10 s"; clicked => { root.skip(-10); keys.focus(); } }
@@ -674,7 +707,7 @@ export component AppWindow inherits Window {
                             overflow: elide;
                             vertical-alignment: center;
                         }
-                        Button { text: "Export…"; clicked => { root.export-mix(); } }
+                        Button { text: "Export…"; enabled: !root.audio-gone; clicked => { root.export-mix(); } }
                         Button { text: "Open folder"; clicked => { root.open-folder(); } }
                         Button { text: "Trash…"; clicked => { root.move-to-trash(); } }
                     }
@@ -731,7 +764,7 @@ export component AppWindow inherits Window {
                                 Tab { text: "Notes"; current: root.panel == 0; clicked => { root.panel = 0; } }
                                 Tab { text: "Transcript"; current: root.panel == 1; clicked => { root.panel = 1; } }
                                 Rectangle { horizontal-stretch: 1; }
-                                Button { text: "Transcribe…"; clicked => { root.open-transcribe(); } }
+                                Button { text: "Transcribe…"; enabled: !root.audio-gone; clicked => { root.open-transcribe(); } }
                             }
                             if root.panel == 0: TextEdit {
                                 vertical-stretch: 1;
@@ -755,6 +788,15 @@ export component AppWindow inherits Window {
                 }
             }
         }
+    }
+
+    if root.cleanup-asking: CleanupDialog {
+        mode <=> root.cleanup-mode;
+        days <=> root.cleanup-days;
+        sessions <=> root.cleanup-sessions;
+        effect: root.cleanup-effect;
+        edited => { root.cleanup-edited(); }
+        closed(confirmed) => { root.cleanup-closed(confirmed); keys.focus(); }
     }
 
     if root.transcribe-asking: TranscribeDialog {

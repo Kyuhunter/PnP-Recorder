@@ -19,6 +19,10 @@ Written in Rust and light on memory: about 25 MB while recording two sources.
   `Curse of Strahd #12 - 2026-12-24`.
 - Press Ctrl+M to mark a moment.
 
+- Let old audio be deleted automatically: after some days, or when a campaign has more
+  than a number of sessions. Notes and transcripts stay, and the audio goes to the trash.
+  This is off until you turn it on, and you can protect single sessions.
+
 **Review**
 - Zoomable waveforms, with volume and mute for each track.
 - Playback from 0.75× to 2×, markers and notes.

@@ -87,6 +87,9 @@ pub struct Session {
     pub campaign: Option<Campaign>,
     #[serde(default)]
     pub created: String,
+    /// Whether automatic deletion must leave this session alone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_audio: bool,
     /// Missing while recording, and after a crash.
     pub duration: Option<f64>,
     #[serde(default)]
@@ -115,8 +118,8 @@ impl Session {
             Some(campaign) => campaign.default_title(),
             None => local_time("Session %d %b %Y"),
         };
-        let session = Self { folder, title, campaign, created: local_time("%Y-%m-%dT%H:%M:%S"),
-            duration: None, notes: String::new(), tracks: Vec::new(), markers: Vec::new() };
+        let session = Self { folder, title, campaign, created: days_ago(0),
+            keep_audio: false, duration: None, notes: String::new(), tracks: Vec::new(), markers: Vec::new() };
         session.save()?;
         Ok(session)
     }
@@ -287,13 +290,22 @@ pub fn format_time(seconds: f64) -> String {
     format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
 }
 
+/// A time in the format of `Session::created`, which sorts by age.
+pub fn days_ago(days: u32) -> String {
+    time_ago("%Y-%m-%dT%H:%M:%S", i64::from(days) * 86400)
+}
+
 fn local_time(format: &str) -> String {
+    time_ago(format, 0)
+}
+
+fn time_ago(format: &str, seconds: i64) -> String {
     let format = std::ffi::CString::new(format).unwrap();
     let mut buffer = [0u8; 64];
     // SAFETY: all pointers are valid for the calls, and strftime is given the
     // buffer's true size.
     let length = unsafe {
-        let now = libc::time(std::ptr::null_mut());
+        let now = libc::time(std::ptr::null_mut()) - seconds;
         let mut parts = std::mem::zeroed();
         libc::localtime_r(&now, &mut parts);
         libc::strftime(buffer.as_mut_ptr().cast(), buffer.len(), format.as_ptr(), &parts)

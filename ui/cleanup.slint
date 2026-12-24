@@ -1,0 +1,86 @@
+import { Button, Palette, SpinBox } from "std-widgets.slint";
+import { Choice } from "choice.slint";
+
+// Asks when the audio of old sessions should be deleted.
+export component CleanupDialog inherits Rectangle {
+    in-out property <int> mode; // 0: never, 1: by age, 2: by number of sessions
+    in-out property <int> days;
+    in-out property <int> sessions;
+    in property <string> effect;
+    callback edited;
+    callback closed(bool);
+    background: #00000080;
+    TouchArea { }
+    FocusScope {
+        init => { self.focus(); }
+        key-pressed(event) => {
+            if (event.text == Key.Escape) { root.closed(false); }
+            accept
+        }
+        Rectangle {
+            width: min(560px, parent.width - 40px);
+            // Not centred, so that the choices stay put when the text below changes.
+            y: max(20px, (parent.height - 330px) / 2);
+            height: content.preferred-height;
+            background: Palette.background;
+            border-color: Palette.border;
+            border-width: 1px;
+            border-radius: 8px;
+            content := VerticalLayout {
+                padding: 20px;
+                spacing: 10px;
+                Text { text: "Delete old audio automatically"; color: Palette.foreground; font-size: 17px; font-weight: 700; }
+                Choice {
+                    text: "Never";
+                    chosen: root.mode == 0;
+                    clicked => { root.mode = 0; root.edited(); }
+                }
+                Choice {
+                    text: "After this many days";
+                    chosen: root.mode == 1;
+                    clicked => { root.mode = 1; root.edited(); }
+                    SpinBox {
+                        width: 110px;
+                        enabled: root.mode == 1;
+                        minimum: 1;
+                        maximum: 3650;
+                        value <=> root.days;
+                        edited => { root.edited(); }
+                    }
+                }
+                Choice {
+                    text: "Keep only this many sessions per campaign";
+                    chosen: root.mode == 2;
+                    clicked => { root.mode = 2; root.edited(); }
+                    SpinBox {
+                        width: 110px;
+                        enabled: root.mode == 2;
+                        minimum: 1;
+                        maximum: 999;
+                        value <=> root.sessions;
+                        edited => { root.edited(); }
+                    }
+                }
+                Text {
+                    text: root.mode == 0 ? "All recordings are kept until you delete them yourself."
+                        : (root.mode == 2 ? "Sessions without a campaign are not affected. " : "")
+                        + "Only the audio is deleted. Notes, markers and transcripts stay. It goes to the trash, so it takes up space until you empty that. To protect a session, tick “Keep audio” on the Review tab.";
+                    color: Palette.foreground;
+                    wrap: word-wrap;
+                }
+                if root.mode != 0: Text {
+                    text: root.effect;
+                    color: Palette.foreground;
+                    font-weight: 700;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+                    Button { text: "Save"; primary: true; clicked => { root.closed(true); } }
+                    Button { text: "Cancel"; clicked => { root.closed(false); } }
+                }
+            }
+        }
+    }
+}

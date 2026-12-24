@@ -174,9 +174,41 @@ fn main() {
                 assert_eq!(ui.get_transcript().row_data(1).unwrap().speaker, "Ana");
                 assert_eq!(ui.get_markers().row_data(0).unwrap().text, "Thorin joined");
                 click(40.0, 20.0);
+                click(850.0, 672.0); // the button for automatic deletion
+                assert!(ui.get_cleanup_asking());
+                click(299.0, 341.0); // the last choice
+                assert_eq!(ui.get_cleanup_mode(), 2);
+                shot("cleanup");
+                press(Key::Escape.into());
+                assert!(!ui.get_cleanup_asking() && ui.get_cleanup_summary() == "off");
                 click(95.0, 580.0);
             }
             12 => {
+                // Two sessions of this campaign now, one of them being recorded.
+                ui.invoke_open_cleanup();
+                assert_eq!(ui.get_cleanup_mode(), 0);
+                ui.set_cleanup_mode(2);
+                ui.set_cleanup_sessions(1);
+                ui.invoke_cleanup_edited();
+                assert!(ui.get_cleanup_effect().starts_with("Saving this deletes the audio of 1 session now"));
+                ui.invoke_cleanup_closed(false);
+                assert_eq!((ui.get_cleanup_summary().as_str(), ui.get_audio_gone()), ("off", false));
+                ui.invoke_keep_audio_toggled(true); // protects it
+                ui.invoke_open_cleanup();
+                ui.set_cleanup_mode(2);
+                ui.set_cleanup_sessions(1);
+                ui.invoke_cleanup_edited();
+                assert_eq!(ui.get_cleanup_effect(), "Right now, nothing would be deleted.");
+                ui.invoke_cleanup_closed(true);
+                assert!(!ui.get_audio_gone() && ui.get_cleanup_summary() == "all but the latest 1 per campaign");
+                ui.invoke_keep_audio_toggled(false);
+                ui.invoke_open_cleanup();
+                ui.invoke_cleanup_closed(true);
+                assert!(ui.get_audio_gone() && ui.get_transcript().row_count() == 40);
+                ui.set_tab(1);
+                shot("deleted");
+                ui.set_tab(0);
+                ui.invoke_focus_keys(); // as closing the dialog by hand does
                 assert_eq!(ui.get_dialog_title(), "The Discord bot stopped recording"); // it crashed
                 assert!(app.borrow().is_recording() && ui.get_discord_mode() == 0);
                 assert!(!ui.get_discord_locked()); // the app can take over from the bot

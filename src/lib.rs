@@ -3,6 +3,7 @@
 pub mod app;
 pub mod bot;
 pub mod capture;
+pub mod cleanup;
 pub mod flac;
 pub mod pipewire;
 pub mod player;
