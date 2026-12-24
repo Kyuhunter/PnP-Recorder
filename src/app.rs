@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use slint::{Color, CloseRequestResponse, ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
-use crate::bot::{Link, Order, Report, VoiceChannel, mute_backup};
+use crate::bot::{Link, Order, Report, VoiceChannel, clock};
 use crate::capture::Capture;
 use crate::pipewire::{DISCORD_KEY, Graph, Kind, Source, command};
 use crate::player::{Export, Player, codec};
@@ -33,7 +33,6 @@ struct Row {
 /// Someone the bot hears.
 struct Voice {
     name: String,
-    file: String,
     /// The bot owner, whose voice the microphone records too.
     own: bool,
     peak: f32,
@@ -192,10 +191,14 @@ impl App {
     }
 
     pub fn toggle_source(&mut self, index: usize, on: bool) {
-        let Some(key) = self.rows.get(index).map(|row| row.source.key.clone()) else { return };
+        let Some(key) = self.shown_rows.get(index).cloned() else { return };
         self.set_capturing(&key, on);
         self.remember_sources();
         self.show_sources();
+    }
+
+    fn captures(&self, key: &str) -> bool {
+        self.rows.iter().any(|row| row.source.key == key && row.capture.is_some())
     }
 
     fn remember_sources(&mut self) {
@@ -222,23 +225,29 @@ impl App {
         }
         self.rows.retain(|row| row.capture.is_some() || row.source.key == DISCORD_KEY
             || present.contains_key(&row.source.key));
-        if !self.rows.iter().map(|row| &row.source.key).eq(&self.shown_rows) {
+        // Discord has its own place in the window.
+        let listed = |row: &&Row| row.source.key != DISCORD_KEY;
+        if !self.rows.iter().filter(listed).map(|row| &row.source.key).eq(&self.shown_rows) {
             // Clicked checkboxes stop following the model, so make new ones.
-            self.shown_rows = self.rows.iter().map(|row| row.source.key.clone()).collect();
+            self.shown_rows = self.rows.iter().filter(listed).map(|row| row.source.key.clone()).collect();
             self.source_model.clear();
         }
 
         let mut previous = None;
-        for (index, row) in self.rows.iter_mut().enumerate() {
+        let mut index = 0;
+        for row in &mut self.rows {
             let here = present.contains_key(&row.source.key);
             let kind = row.source.kind;
             let heading = match kind {
                 _ if previous == Some(kind) => "",
-                Kind::App => "Applications",
+                Kind::App => "Other applications",
                 Kind::Mic => "Microphones",
                 Kind::Out => "Everything playing through a device",
             };
-            previous = Some(kind);
+            let is_discord = row.source.key == DISCORD_KEY;
+            if !is_discord {
+                previous = Some(kind);
+            }
             let error = row.capture.as_ref().map(Capture::error).unwrap_or_default();
             let status = match &row.capture {
                 None if here => "",
@@ -261,7 +270,12 @@ impl App {
                 level: if row.capture.is_some() { (row.shown_level * 150.0).round() / 150.0 } else { -1.0 },
                 clipping: peak > 0.98,
             };
-            update_row(&self.source_model, index, item);
+            if is_discord {
+                self.window.unwrap().set_discord(item);
+            } else {
+                update_row(&self.source_model, index, item);
+                index += 1;
+            }
         }
         self.window().set_can_record(self.bot.link.is_some() || self.rows.iter().any(|row| row.capture.is_some()));
     }
@@ -277,11 +291,21 @@ impl App {
 
     // -- Discord bot ------------------------------------------------------
 
-    /// Start or end the bot. It can't be ended while it is recording.
+    /// Whether the bot is recording the call, or going to.
+    fn bot_active(&self) -> bool {
+        self.bot.link.is_some() && !self.bot.failed
+    }
+
+    /// Start or end the bot. It can't be ended while it is recording. It replaces
+    /// the Discord app as a source, because both would record the same voices.
     fn set_bot(&mut self, on: bool) {
         if on && self.bot.link.is_none() {
             match Link::start() {
-                Ok(link) => (self.bot.link, self.bot.status) = (Some(link), "connecting…".into()),
+                Ok(link) => {
+                    (self.bot.link, self.bot.status) = (Some(link), "connecting…".into());
+                    self.bot.failed = false;
+                    self.set_capturing(DISCORD_KEY, false);
+                }
                 Err(error) => self.bot.status = format!("can't start the bot: {error}"),
             }
         } else if !on && !self.bot.asked {
@@ -293,10 +317,25 @@ impl App {
         self.show_bot();
     }
 
-    pub fn toggle_bot(&mut self, on: bool) {
-        self.set_bot(on);
-        self.settings.bot = on;
-        self.save_settings();
+    /// How Discord is recorded: 0 not at all, 1 as one track, 2 by the bot with a
+    /// track per player.
+    pub fn discord_mode(&self) -> i32 {
+        if self.bot_active() { 2 } else { self.captures(DISCORD_KEY).into() }
+    }
+
+    pub fn choose_discord(&mut self, mode: i32) {
+        // While recording, only something that isn't recorded yet can be added.
+        if mode == self.discord_mode() || (self.recording.is_some() && self.discord_mode() != 0) {
+            return;
+        }
+        self.set_bot(mode == 2);
+        if mode != 2 {
+            self.set_capturing(DISCORD_KEY, mode == 1);
+        }
+        self.settings.bot = self.bot.link.is_some() && mode == 2;
+        self.remember_sources();
+        self.show_sources();
+        self.show_bot();
     }
 
     pub fn select_bot_channel(&mut self, index: i32) {
@@ -324,8 +363,10 @@ impl App {
 
     fn show_bot(&mut self) {
         let window = self.window();
-        window.set_bot_on(self.bot.link.is_some());
-        window.set_bot_locked(self.bot.asked && self.bot.link.is_some());
+        window.set_discord_mode(self.discord_mode());
+        window.set_discord_locked(self.recording.is_some() && self.discord_mode() != 0);
+        // A bot that has failed but is still there has files to finish first.
+        window.set_bot_locked(self.recording.is_some() && self.bot.link.is_some());
         window.set_bot_status(self.bot.status.as_str().into());
         let mic = self.rows.iter().any(|row| row.capture.is_some() && row.source.kind == Kind::Mic);
         for (index, player) in self.bot.players.iter_mut().enumerate() {
@@ -356,7 +397,7 @@ impl App {
             self.bot.asked = true;
             self.bot.status = "joining the call…".into();
             link.send(&Order::Record { channel: self.bot.channels[channel].id,
-                folder: recording.session.folder.clone(), elapsed: recording.elapsed() });
+                folder: recording.session.folder.clone(), started: clock() - recording.elapsed() });
         }
         self.show_bot();
     }
@@ -376,11 +417,11 @@ impl App {
                 let mic = self.rows.iter().any(|row| row.capture.is_some() && row.source.kind == Kind::Mic);
                 if let Some(recording) = &mut self.recording {
                     let shown = if own { format!("{name} (Discord)") } else { name.clone() };
-                    recording.session.tracks.push(Track { name: shown, file: file.clone(), volume: 1.0,
+                    recording.session.tracks.push(Track { name: shown, file, volume: 1.0,
                         muted: own && mic });
                     self.save_recording();
                 }
-                self.bot.players.push(Voice { name, file, own, peak: 0.0, shown_level: 0.0 });
+                self.bot.players.push(Voice { name, own, peak: 0.0, shown_level: 0.0 });
             }
             Report::Levels { levels } => {
                 // After a restart of the bot, its new tracks are the last ones.
@@ -409,7 +450,7 @@ impl App {
                 self.bot.link = None;
                 self.bot.channels.clear();
                 self.show_bot_channels();
-                if self.bot.asked {
+                if self.recording.is_some() {
                     self.bot_failed(&text);
                     self.bot.asked = false; // so that it can be ticked again
                 }
@@ -424,8 +465,8 @@ impl App {
         self.bot.status = "not recording".into();
         if !self.bot.failed {
             self.bot.failed = true;
-            self.message("The Discord bot stopped recording", &format!("{text}\n\nEverything else is still being \
-                recorded. What the bot has recorded so far is kept."));
+            self.message("The Discord bot stopped recording", &format!("{text}\n\nTo keep recording the other players, \
+                choose \"Everyone on one track\" under Discord. Everything recorded so far is kept."));
         }
     }
 
@@ -566,15 +607,13 @@ impl App {
     pub fn stop_recording(&mut self) {
         self.finish_bot();
         let Some(recording) = self.recording.take() else { return };
-        let (mut session, mut errors) =
+        let (session, mut errors) =
             recording.stop(self.rows.iter().filter_map(|row| row.capture.as_ref()));
-        let own: Vec<_> = self.bot.players.iter().filter(|p| p.own).map(|p| p.file.clone()).collect();
-        mute_backup(&mut session, &Source::discord().name, &own, self.bot.failed);
-        if let Err(error) = session.save() {
-            errors.push(error.to_string());
-        }
         self.bot.players.clear();
-        self.bot.asked = false;
+        (self.bot.asked, self.bot.failed) = (false, false);
+        if self.captures(DISCORD_KEY) { // it took over from the bot
+            self.set_bot(false);
+        }
         if self.bot.link.is_some() {
             self.bot.status.clear();
         }
@@ -1071,7 +1110,7 @@ fn connect(window: &AppWindow, app: &Shared) {
         }};
     }
     on!(on_toggle_source, |app, index, on| app.toggle_source(index as usize, on));
-    on!(on_toggle_bot, |app, on| app.toggle_bot(on));
+    on!(on_choose_discord, |app, mode| app.choose_discord(mode));
     on!(on_select_bot_channel, |app, index| app.select_bot_channel(index));
     on!(on_toggle_recording, |app| app.toggle_recording());
     on!(on_select_campaign, |app, index| app.select_campaign(index));

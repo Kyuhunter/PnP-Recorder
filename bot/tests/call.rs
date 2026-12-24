@@ -24,7 +24,7 @@ use pnp_bot::opus::symbol;
 use pnp_bot::speaker::Speaker;
 use pnp_bot::voice::Packet;
 use pnp_bot::{Bot, Config, record, serve};
-use pnp_recorder::bot::{Order, Report};
+use pnp_recorder::bot::{Order, Report, clock};
 use pnp_recorder::capture::TrackWriter;
 use pnp_recorder::session::Session;
 use serde_json::{Value, json};
@@ -747,7 +747,7 @@ fn it_works_for_the_recorder() {
         std::fs::create_dir(&session).unwrap();
         recorder.seen.clear();
         let begin = Instant::now();
-        recorder.orders.send(Order::Record { channel: CALL, folder: session.clone(), elapsed }).unwrap();
+        recorder.orders.send(Order::Record { channel: CALL, folder: session.clone(), started: clock() - elapsed }).unwrap();
         let (listener, signer, friends, transition) = server.take().unwrap();
         let mut call = Call::open(listener, signer, friends);
         call.transition = transition;
@@ -787,7 +787,7 @@ fn it_works_for_the_recorder() {
             let samples = decode(&session.join(file));
             assert!((samples.len() as f64 / 48000.0 - duration).abs() < 0.06);
             let found = bursts(&samples);
-            assert!(found.len() == 1 && (found[0].0 - when).abs() < 0.12, "{file}: {found:?}, not at {when}");
+            assert!(found.len() == 1 && (found[0].0 - when).abs() < 0.06, "{file}: {found:?}, not at {when}");
             assert!(share(&samples, frequency) > 0.8);
             let peaks = std::fs::metadata(session.join(file).with_extension("peaks")).unwrap().len() / 2;
             assert!((peaks as f64 / 20.0 - duration).abs() < 0.06);

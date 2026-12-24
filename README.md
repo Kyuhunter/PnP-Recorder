@@ -52,8 +52,7 @@ per player, a bot has to be in the call. You run it yourself, so the audio goes
 straight to your computer and to no other service.
 
 It works in server voice channels, not in direct or group calls. Discord doesn't
-officially document how bots receive audio, so an update may break it. Record the
-Discord app as well, as a backup.
+officially document how bots receive audio, so an update may break it.
 
 ### Set up once
 
@@ -73,13 +72,13 @@ Never share the token. Anyone who has it can control your bot.
 
 ### Use
 
-Tick **Record each player separately** on the Record tab and choose the voice
-channel. When you press Record, the bot joins the call, which takes a few seconds.
+Under **Discord** on the Record tab, choose **Each player on their own track** and
+the voice channel. When you press Record, the bot joins the call, which takes a few seconds.
 It has `[REC]` in its name while it records.
 
 - Each player's track starts when they first speak. Rejoining continues it.
-- If you also record the Discord app, that mixed track is muted in Review, so that
-  nobody is heard twice. If the bot fails, it's the players' tracks that are muted.
+- If the bot fails during a session, you get a warning and can switch to **Everyone on
+  one track** for the rest of the call.
 - The bot owner's track is muted if a microphone is recorded too.
 
 The bot also works without the recorder's window:

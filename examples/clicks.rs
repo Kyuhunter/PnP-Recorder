@@ -49,15 +49,19 @@ fn main() {
         let ui = weak.unwrap();
         step += 1;
         match step {
-            1 => { // rows: the bot at y=194, Discord at 262, aa-first at 296, zz-last at 330
-                assert_eq!(app.borrow().selected(), ["Discord"]);
-                click(39.0, 330.0);
+            1 => { // Discord's choices at y=194, 228 and 262; aa-first at 330, zz-last at 364
+                assert_eq!((app.borrow().selected(), ui.get_discord_mode()), (vec!["Discord"], 1));
+                click(39.0, 364.0);
                 assert_eq!(app.borrow().selected(), ["Discord", "zz-last"]);
-                click(39.0, 262.0);
-                assert_eq!(app.borrow().selected(), ["zz-last"]);
-                assert!(!ui.get_bot_on());
                 click(39.0, 194.0);
-                assert!(ui.get_bot_on());
+                assert_eq!((app.borrow().selected(), ui.get_discord_mode()), (vec!["zz-last"], 0));
+                click(39.0, 262.0);
+                assert_eq!((app.borrow().selected(), ui.get_discord_mode()), (vec!["zz-last"], 2));
+                click(200.0, 228.0); // on the text
+                assert_eq!((app.borrow().selected(), ui.get_discord_mode()), (vec!["Discord", "zz-last"], 1));
+                shot("mixed");
+                click(39.0, 262.0);
+                assert_eq!((app.borrow().selected(), ui.get_discord_mode()), (vec!["zz-last"], 2));
                 ui.invoke_new_campaign();
                 shot("naming"); // also creates the text field, which takes the focus
                 "Curse  of Strahd ".chars().for_each(|c| press(c.into()));
@@ -72,8 +76,7 @@ fn main() {
             3 => {
                 let image = ui.window().take_snapshot().unwrap();
                 let pixel = |x: u32, y: u32| image.as_slice()[(y * image.width() + x) as usize];
-                assert_eq!(pixel(33, 256), pixel(33, 364), "Discord should look unticked");
-                assert_ne!(pixel(33, 290), pixel(33, 364), "zz-last should look ticked");
+                assert_ne!(pixel(33, 324), pixel(33, 392), "zz-last should look ticked");
                 shot("shifted");
                 assert_eq!((ui.get_bot_channels().row_count(), ui.get_bot_channel()), (2, 1)); // the busier one
                 click(95.0, 580.0);
@@ -81,7 +84,9 @@ fn main() {
             4 => {
                 assert!(app.borrow().is_recording());
                 assert_eq!((ui.get_players().row_count(), ui.get_bot_status().as_str()), (2, "in the call"));
-                assert!(ui.get_bot_locked() && ui.get_players().row_data(0).unwrap().level > 0.1);
+                assert!(ui.get_discord_locked() && ui.get_players().row_data(0).unwrap().level > 0.1);
+                click(39.0, 228.0); // locked
+                assert_eq!(ui.get_discord_mode(), 2);
                 shot("players");
                 click(400.0, 630.0); // the marker field
                 "hi m".chars().for_each(|c| press(c.into()));
@@ -96,7 +101,7 @@ fn main() {
                 click(95.0, 580.0); // stop
                 assert!(!app.borrow().is_recording());
                 assert_eq!(ui.get_tab(), 1);
-                assert!(ui.get_bot_on() && !ui.get_bot_locked() && ui.get_players().row_count() == 0);
+                assert!(ui.get_discord_mode() == 2 && !ui.get_discord_locked() && ui.get_players().row_count() == 0);
             }
             7 => press(' '.into()),
             8 => {
@@ -126,7 +131,8 @@ fn main() {
             9 => click(95.0, 580.0),
             10 => {
                 assert_eq!(ui.get_dialog_title(), "The Discord bot stopped recording"); // it crashed
-                assert!(app.borrow().is_recording() && !ui.get_bot_on());
+                assert!(app.borrow().is_recording() && ui.get_discord_mode() == 0);
+                assert!(!ui.get_discord_locked()); // the app can take over from the bot
                 shot("crashed");
                 press(Key::Return.into());
                 send(WindowEvent::CloseRequested);

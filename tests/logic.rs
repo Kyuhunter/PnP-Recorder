@@ -85,28 +85,12 @@ fn the_timeline_zooms_around_the_pointer_and_finds_peaks() {
 }
 
 #[test]
-fn nobody_is_heard_twice() {
-    use pnp_recorder::bot::{mute_backup, track_file};
-    let library = std::env::temp_dir().join(format!("pnp-backup-{}", std::process::id()));
-    let mut session = Session::create(&library, "Test", None).unwrap();
-    let mut add = |name: &str, file: &str, muted| session.tracks.push(
-        pnp_recorder::session::Track { name: name.into(), file: file.into(), volume: 1.0, muted });
-    add("Discord", "01-discord.flac", false);
-    add("Mic", "02-mic.flac", false);
-    let own = ["bot-01-me.flac".to_owned()];
-    add("Me (Discord)", &own[0], true);
-    let muted = |session: &Session| session.tracks.iter().map(|t| t.muted).collect::<Vec<_>>();
-    mute_backup(&mut session, "Discord", &own, false);
-    assert_eq!(muted(&session), [false, false, true], "only the mixed track has the others");
-    session.tracks.push(pnp_recorder::session::Track { name: "Discord".into(),
-        file: "bot-02-discord.flac".into(), volume: 1.0, muted: false }); // a player with an awkward name
-    mute_backup(&mut session, "Discord", &own, false);
-    assert_eq!(muted(&session), [true, false, true, false]);
-    mute_backup(&mut session, "Discord", &own, true);
-    assert_eq!(muted(&session), [false, false, true, true]);
-
-    assert_eq!(track_file(&session.folder, "Zoë!"), "bot-01-zo.flac");
-    std::fs::write(session.folder.join("bot-01-zo.flac"), "").unwrap();
-    assert_eq!(track_file(&session.folder, "../../Ben"), "bot-02-ben.flac");
-    std::fs::remove_dir_all(library).unwrap();
+fn player_files_never_clash() {
+    use pnp_recorder::bot::track_file;
+    let folder = std::env::temp_dir().join(format!("pnp-files-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    assert_eq!(track_file(&folder, "Zoë!"), "bot-01-zo.flac");
+    std::fs::write(folder.join("bot-01-zo.flac"), "").unwrap();
+    assert_eq!(track_file(&folder, "../../Ben"), "bot-02-ben.flac");
+    std::fs::remove_dir_all(folder).unwrap();
 }

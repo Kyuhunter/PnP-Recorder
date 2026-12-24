@@ -11,16 +11,25 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::pipewire::{Running, command};
-use crate::session::{Session, slug};
+use crate::session::slug;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "order", rename_all = "snake_case")]
 pub enum Order {
-    /// Join a channel and write each player's track into a session that has been
-    /// running for `elapsed` seconds.
-    Record { channel: u64, folder: PathBuf, elapsed: f64 },
+    /// Join a channel and write each player's track into a session that began at
+    /// `started`, by the `clock` below.
+    Record { channel: u64, folder: PathBuf, started: f64 },
     /// Leave, and pad all tracks to this length.
     Stop { duration: f64 },
+}
+
+/// Seconds on a clock that all programs share. Unlike the time since something
+/// happened, a time on it doesn't go stale while an order is on its way.
+pub fn clock() -> f64 {
+    let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: the pointer is valid for the call.
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) };
+    now.tv_sec as f64 + now.tv_nsec as f64 / 1e9
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -66,24 +75,6 @@ fn taken(folder: &Path, file: &str) -> bool {
     let number = &file[..PREFIX.len() + 3];
     std::fs::read_dir(folder).into_iter().flatten().flatten()
         .any(|entry| entry.file_name().to_string_lossy().starts_with(number))
-}
-
-/// Mute whichever of the mixed Discord track and the players' tracks is only a
-/// backup, so that nobody is heard twice.
-pub fn mute_backup(session: &mut Session, mixed: &str, own: &[String], failed: bool) {
-    let is_player = |file: &str| file.starts_with(PREFIX) && !own.iter().any(|f| f == file);
-    let has_players = session.tracks.iter().any(|t| is_player(&t.file));
-    let has_mixed = session.tracks.iter().any(|t| t.name == mixed && !t.file.starts_with(PREFIX));
-    if !has_players || !has_mixed {
-        return;
-    }
-    for track in &mut session.tracks {
-        if is_player(&track.file) {
-            track.muted = failed;
-        } else if track.name == mixed && !track.file.starts_with(PREFIX) {
-            track.muted = !failed;
-        }
-    }
 }
 
 /// The running bot. Dropping it ends the program, after it has saved its work.
