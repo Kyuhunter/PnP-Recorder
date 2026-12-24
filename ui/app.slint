@@ -3,7 +3,8 @@ import { BotDialog } from "bot.slint";
 import { Choice } from "choice.slint";
 import { CleanupDialog } from "cleanup.slint";
 import { EncryptionDialog } from "encryption.slint";
-import { NotesDialog, SummaryDialog } from "summary.slint";
+import { SettingsPage } from "settings.slint";
+import { SummaryDialog } from "summary.slint";
 import { LineItem, TranscribeDialog, TranscriptView } from "transcribe.slint";
 export { LineItem }
 
@@ -81,14 +82,23 @@ component NameField inherits Rectangle {
 
 component Tab inherits Rectangle {
     in property <string> text;
+    in property <image> icon; // shown instead of the text
     in property <bool> current;
     callback clicked;
-    min-width: label.preferred-width + 36px;
+    property <bool> has-icon: root.icon.width > 0;
+    width: root.has-icon ? 54px : label.preferred-width + 36px;
     height: 38px;
     label := Text {
+        visible: !root.has-icon;
         text: root.text;
         color: Palette.foreground;
         font-weight: root.current ? 700 : 400;
+    }
+    if root.has-icon: Image {
+        width: 18px;
+        height: 18px;
+        source: root.icon;
+        colorize: Palette.foreground;
     }
     Rectangle {
         y: parent.height - 3px;
@@ -148,12 +158,29 @@ export component AppWindow inherits Window {
     callback summary-edited(string);
     callback open-summary;
     callback summary-service-selected(int);
+    in property <string> summary-how;
+    in property <bool> summary-key-saved;
+    callback save-summary-key;
+    in property <string> transcribe-how;
+    in property <bool> service-key-saved;
+    in property <bool> saving-key;
+    callback save-service-key;
+    callback settings-opened;
+    callback keep-summary-texts;
+    callback settings-changed;
+    in property <string> folder;
+    public function open-settings() {
+        root.transcribe-asking = false;
+        if (root.summary-asking) { root.keep-summary-texts(); }
+        root.summary-asking = false;
+        root.tab = 2;
+        root.settings-opened();
+        keys.focus();
+    }
     callback summary-closed(bool);
     in property <string> notes-folder; // empty: no notes are written
     in property <string> notes-suggestion;
     in property <bool> notes-has-note;
-    in-out property <bool> notes-asking;
-    callback open-notes;
     callback notes-use-suggestion;
     callback notes-choose;
     callback notes-open;
@@ -311,7 +338,6 @@ export component AppWindow inherits Window {
 
         VerticalLayout {
             HorizontalLayout {
-                alignment: start;
                 Tab {
                     text: root.recording ? "● Recording" : "Record";
                     current: root.tab == 0;
@@ -321,6 +347,13 @@ export component AppWindow inherits Window {
                     text: "Review";
                     current: root.tab == 1;
                     clicked => { root.tab = 1; keys.focus(); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                Tab {
+                    text: "Settings"; // for screen readers
+                    icon: @image-url("gear.svg");
+                    current: root.tab == 2;
+                    clicked => { root.open-settings(); }
                 }
             }
             Rectangle { height: 1px; background: Palette.border; }
@@ -417,14 +450,6 @@ export component AppWindow inherits Window {
                                 model: root.bot-channels;
                                 current-index <=> root.bot-channel;
                                 selected => { root.select-bot-channel(self.current-index); keys.focus(); }
-                            }
-                            VerticalLayout {
-                                alignment: center;
-                                Button {
-                                    text: "Set up bot…";
-                                    enabled: !root.recording;
-                                    clicked => { root.open-bot(); }
-                                }
                             }
                         }
                         for player in root.players: HorizontalLayout {
@@ -529,20 +554,48 @@ export component AppWindow inherits Window {
                         color: Palette.foreground;
                         vertical-alignment: center;
                     }
-                    Button {
-                        text: "Encryption: " + (root.encryption-on ? "on" : "off");
-                        clicked => { root.open-encryption(); }
-                    }
-                    Button {
-                        text: "Automatic deletion: " + root.cleanup-summary;
-                        clicked => { root.open-cleanup(); }
-                    }
-                    Button {
-                        text: "Change folder…";
-                        enabled: !root.recording;
-                        clicked => { root.choose-folder(); }
-                    }
+                    Rectangle { width: 0px; height: 32px; }
                 }
+            }
+
+            if root.tab == 2: SettingsPage {
+                recording: root.recording;
+                folder: root.folder;
+                encryption: root.encryption-on;
+                deletion: root.cleanup-summary;
+                bot: root.bot-status != "" ? root.bot-status : "Token, servers and invitation";
+                notes-folder: root.notes-folder;
+                notes-suggestion: root.notes-suggestion;
+                online <=> root.transcribe-online;
+                local-models: root.local-models;
+                local-model <=> root.local-model;
+                languages: root.languages;
+                language <=> root.language;
+                services: root.services;
+                service <=> root.service;
+                url <=> root.service-url;
+                model <=> root.online-model;
+                key <=> root.service-key;
+                key-saved: root.service-key-saved;
+                summary-services: root.summary-services;
+                summary-service <=> root.summary-service;
+                summary-url <=> root.summary-url;
+                summary-model <=> root.summary-model;
+                summary-key <=> root.summary-key;
+                summary-key-saved: root.summary-key-saved;
+                saving-key: root.saving-key;
+                choose-folder => { root.choose-folder(); }
+                open-encryption => { root.open-encryption(); }
+                open-deletion => { root.open-cleanup(); }
+                open-bot => { root.open-bot(); }
+                use-suggestion => { root.notes-use-suggestion(); }
+                choose-notes => { root.notes-choose(); }
+                stop-notes => { root.notes-stop(); }
+                changed => { root.settings-changed(); }
+                service-selected(i) => { root.service-selected(i); }
+                save-key => { root.save-service-key(); }
+                summary-service-selected(i) => { root.summary-service-selected(i); }
+                save-summary-key => { root.save-summary-key(); }
             }
 
             if root.tab == 1 && root.sessions.length == 0 && root.filter == 0: Text {
@@ -844,7 +897,7 @@ export component AppWindow inherits Window {
                                 Tab { text: "Transcript"; current: root.panel == 1; clicked => { root.panel = 1; } }
                                 Tab { text: "Summary"; current: root.panel == 2; clicked => { root.panel = 2; } }
                                 Rectangle { horizontal-stretch: 1; }
-                                if root.panel == 0: Button { text: "Obsidian…"; clicked => { root.open-notes(); } }
+                                if root.panel == 0 && root.notes-has-note: Button { text: "Open in Obsidian"; clicked => { root.notes-open(); } }
                                 if root.panel == 1: Button { text: "Transcribe…"; enabled: !root.audio-gone; clicked => { root.open-transcribe(); } }
                                 if root.panel == 2: Button {
                                     text: "Summarise…";
@@ -897,30 +950,16 @@ export component AppWindow inherits Window {
     }
 
     if root.summary-asking: SummaryDialog {
-        services: root.summary-services;
-        service <=> root.summary-service;
-        url <=> root.summary-url;
-        model <=> root.summary-model;
-        key <=> root.summary-key;
+        how: root.summary-how;
+        here: root.summary-url.starts-with("http://");
+        change => { root.open-settings(); }
         setting <=> root.summary-setting;
         instructions <=> root.summary-instructions;
         previous <=> root.summary-previous;
         has-previous: root.summary-has-previous;
         has-notes: root.notes-folder != "";
         replaces: root.summary != "";
-        service-selected(index) => { root.summary-service-selected(index); }
         done(confirmed) => { root.summary-closed(confirmed); keys.focus(); }
-    }
-
-    if root.notes-asking: NotesDialog {
-        folder: root.notes-folder;
-        suggestion: root.notes-suggestion;
-        has-note: root.notes-has-note;
-        use-suggestion => { root.notes-use-suggestion(); }
-        choose => { root.notes-choose(); }
-        open-note => { root.notes-open(); }
-        stop => { root.notes-stop(); }
-        closed => { root.notes-asking = false; keys.focus(); }
     }
 
     if root.bot-asking: BotDialog {
@@ -962,18 +1001,10 @@ export component AppWindow inherits Window {
 
     if root.transcribe-asking: TranscribeDialog {
         has-notes: root.notes-folder != "";
-        online <=> root.transcribe-online;
-        local-models: root.local-models;
-        local-model <=> root.local-model;
-        services: root.services;
-        service <=> root.service;
-        url <=> root.service-url;
-        online-model <=> root.online-model;
-        key <=> root.service-key;
-        languages: root.languages;
-        language <=> root.language;
+        online: root.transcribe-online;
+        how: root.transcribe-how;
+        change => { root.open-settings(); }
         replaces: root.transcript.length > 0;
-        service-selected(i) => { root.service-selected(i); }
         closed(confirmed) => { root.transcribe-closed(confirmed); keys.focus(); }
     }
 

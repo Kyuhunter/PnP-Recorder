@@ -66,7 +66,7 @@ officially document how bots receive audio, so an update may break it.
 
 ### Set up once
 
-Under **Discord** on the Record tab, click **Set up bot…**. It takes you through this:
+Open the settings with the gear in the top right corner and click **Set up…** under **Discord bot**. It takes you through this:
 
 1. Create an application in Discord's developer portal. On its **Bot** page, click
    **Reset Token** and copy the token. The bot needs no privileged intents.
@@ -98,7 +98,7 @@ The bot also works without the recorder's window:
 
 On the Review tab, open **Transcript** and click **Transcribe…**. Every track is transcribed on its own, so
 the transcript shows who said what. Click a line to hear it. Muted tracks are left out.
-The language is set to German at first; the app remembers what you choose.
+Choose the model, the service and the language in the settings. The language is German at first.
 
 **On this computer:** the audio stays with you. Install the speech engine
 ([whisper.cpp](https://github.com/ggml-org/whisper.cpp)) once:
@@ -112,8 +112,8 @@ only while it works.
 
 **With an online service:** everyone's voices are sent to the service you choose, and it
 may charge you. Ask your players first. OpenAI, Groq and Mistral are set up for you. **Other…**
-takes any service with an OpenAI-compatible interface. You need an API key, which is
-kept in your password store.
+takes any service with an OpenAI-compatible interface. You need an API key. Enter
+it in the settings; it is kept in your password store.
 
 If a transcription is interrupted, start it again with the same settings and it
 continues where it stopped.
@@ -130,15 +130,14 @@ You decide what the language model is told:
 It also gets your notes and markers and, if you like, the summary of the session before. You
 can edit the result.
 
-Claude, OpenAI, Groq and Mistral are set up for you and need an API key. They receive the text, but no
+Choose the service in the settings. Claude, OpenAI, Groq and Mistral are set up for you and need an API key. They receive the text, but no
 audio. Ask your players first. To keep everything on your computer, use
 [Ollama](https://ollama.com). A long session needs a model with a large context (try
 `OLLAMA_CONTEXT_LENGTH=65536`), which takes several GB of memory.
 
 ## Notes in Obsidian
 
-On the Review tab, open **Notes** and click **Obsidian…** to choose a folder, preferably one of
-its own. Open it in [Obsidian](https://obsidian.md) with **Open folder as vault**.
+In the settings, choose a folder under **Notes in Obsidian**, preferably one of its own. Open it in [Obsidian](https://obsidian.md) with **Open folder as vault**.
 
     Curse of Strahd/
       Curse of Strahd.md        links to all sessions
@@ -154,7 +153,7 @@ its own. Open it in [Obsidian](https://obsidian.md) with **Open folder as vault*
 
 ## Encryption
 
-Click **Encryption** on the Record tab. New recordings then can't be played by other
+Turn it on under **Encryption** in the settings. New recordings then can't be played by other
 programs, and existing ones can be converted, in both directions.
 
 - Only audio is encrypted (XChaCha20-Poly1305). Names, notes, markers, transcripts and the

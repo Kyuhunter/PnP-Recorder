@@ -277,9 +277,9 @@ pub fn find(id: &str) -> Result<Key, String> {
     }
     let key = found?.ok_or(match preferred {
         Store::System => "The key for encrypted audio is not in your password store, or the store is locked. \
-            If it's lost, add your recovery key under Encryption on the Record tab.",
+            If it's lost, add your recovery key under Encryption in the settings.",
         Store::OnePassword => "The key for encrypted audio is not in 1Password. \
-            If it's lost, add your recovery key under Encryption on the Record tab.",
+            If it's lost, add your recovery key under Encryption in the settings.",
     })?;
     remember(&key);
     Ok(key)

@@ -20,6 +20,7 @@ use crate::settings::{Settings, default_library, home};
 use crate::session::{Campaign, OWN, Recording, Session, Track, discord_identity, format_time};
 use crate::transcript::{self, Choices, Job, LOCAL_MODELS, Request, SERVICES, Transcript};
 use crate::notebook::{self, Mode as NoteMode, Outcome};
+use crate::service_key;
 use crate::summary;
 use crate::vault::{self, Conversion, Encryption, Key, Store};
 use crate::waveform::{COLORS, LANE_HEIGHT, View, loudness};
@@ -80,6 +81,12 @@ enum Dialog {
     Key(Receiver<Result<(), String>>, Then),
 }
 
+enum KeyNews {
+    /// Whether there are keys for transcriptions and summaries, at these addresses.
+    Found([String; 2], [bool; 2]),
+    Saved(Result<(), String>),
+}
+
 enum Then {
     Record,
     /// Use these settings, and convert existing recordings if wanted.
@@ -126,6 +133,8 @@ pub struct App {
     summary: Option<String>,
     /// The last problem with writing notes, to report it only once.
     notes_error: String,
+    /// News about keys for services, and the hosts they are about.
+    keys: (Sender<KeyNews>, Receiver<KeyNews>),
     /// The key that is shown in the dialog about encryption.
     pending_key: Option<Key>,
 
@@ -172,6 +181,7 @@ impl App {
             job: None,
             summary: None,
             notes_error: String::new(),
+            keys: channel(),
             pending_key: None,
             dialogs: Default::default(),
             picked: channel(),
@@ -213,6 +223,7 @@ impl App {
         app.show_rule();
         app.show_encryption();
         app.show_notes_folder();
+        app.show_services();
         let encryption = app.settings.encryption.clone();
         thread::spawn(move || encryption.prepare()); // may ask to unlock the password store
         app.clean_up();
@@ -820,6 +831,7 @@ impl App {
             error
         };
         self.window().set_info(text.into());
+        self.window().set_folder(self.library.display().to_string().into());
         self.show_default_title(); // the date may have changed
     }
 
@@ -867,6 +879,7 @@ impl App {
         window.set_summary(session.map_or(String::new(), |s| summary::load(&s.folder)).into());
         window.set_keep_audio(session.is_some_and(|s| s.keep_audio));
         window.set_audio_gone(session.is_some_and(cleanup::is_gone));
+        self.show_notes_folder();
         self.track_model.set_vec(session.map_or(Vec::new(), |s| {
             s.tracks.iter().enumerate().map(|(i, track)| {
                 let (r, g, b) = COLORS[i % COLORS.len()];
@@ -878,6 +891,104 @@ impl App {
         self.show_transcript();
         self.show_timeline();
         self.show_playback();
+    }
+
+    // -- services ---------------------------------------------------------
+
+    /// Show in the settings which models are used.
+    fn show_services(&self) {
+        let (choices, window) = (&self.settings.transcribe, self.window());
+        let at = |position: Option<usize>, other: usize| position.unwrap_or(other) as i32;
+        window.set_transcribe_online(choices.online);
+        window.set_local_model(at(LOCAL_MODELS.iter().position(|m| m.name == choices.local_model), 0));
+        window.set_service(at(SERVICES.iter().position(|s| s.1 == choices.url), SERVICES.len()));
+        window.set_service_url(choices.url.as_str().into());
+        window.set_online_model(choices.online_model.as_str().into());
+        window.set_language(at(LANGUAGES.iter().position(|l| l.0 == choices.language), 0));
+        let choices = &self.settings.summary;
+        window.set_summary_service(at(summary::SERVICES.iter().position(|s| s.1 == choices.url), summary::SERVICES.len()));
+        window.set_summary_url(choices.url.as_str().into());
+        window.set_summary_model(choices.model.as_str().into());
+    }
+
+    pub fn settings_changed(&mut self) {
+        let window = self.window();
+        let pick = |index: i32, count: usize| (index.max(0) as usize).min(count - 1);
+        self.settings.transcribe = Choices {
+            online: window.get_transcribe_online(),
+            local_model: LOCAL_MODELS[pick(window.get_local_model(), LOCAL_MODELS.len())].name.into(),
+            url: window.get_service_url().trim().into(),
+            online_model: window.get_online_model().trim().into(),
+            language: LANGUAGES[pick(window.get_language(), LANGUAGES.len())].0.into(),
+        };
+        self.settings.summary.url = window.get_summary_url().trim().into();
+        self.settings.summary.model = window.get_summary_model().trim().into();
+        self.save_settings();
+        self.look_for_keys();
+    }
+
+    pub fn select_service(&mut self, index: usize) {
+        let (_, url, model) = SERVICES.get(index).copied().unwrap_or_default();
+        self.window().set_service_url(url.into());
+        self.window().set_online_model(model.into());
+        self.window().set_service_key("".into()); // it belongs to the other service
+        self.settings_changed();
+    }
+
+    pub fn select_summary_service(&mut self, index: usize) {
+        let (_, url, model) = summary::SERVICES.get(index).copied().unwrap_or_default();
+        self.window().set_summary_url(url.into());
+        self.window().set_summary_model(model.into());
+        self.window().set_summary_key("".into()); // it belongs to the other service
+        self.settings_changed();
+    }
+
+    fn service_urls(&self) -> [String; 2] {
+        [self.settings.transcribe.url.clone(), self.settings.summary.url.clone()]
+    }
+
+    /// Find out in the background which services have a key.
+    pub fn look_for_keys(&mut self) {
+        let (sender, urls) = (self.keys.0.clone(), self.service_urls());
+        thread::spawn(move || {
+            let found = [0, 1].map(|i| transcript::allowed_host(&urls[i]).is_some_and(|h| service_key::load(h).is_some()));
+            let _ = sender.send(KeyNews::Found(urls, found));
+        });
+    }
+
+    pub fn save_key(&mut self, for_summaries: bool) {
+        let window = self.window();
+        let key = if for_summaries { window.get_summary_key() } else { window.get_service_key() }.trim().to_owned();
+        let url = &self.service_urls()[usize::from(for_summaries)];
+        let Some(host) = transcript::allowed_host(url).map(str::to_owned) else {
+            return self.message("Please check the service", "It needs an address that starts with https://.");
+        };
+        if key.is_empty() || window.get_saving_key() {
+            return;
+        }
+        window.set_saving_key(true);
+        if for_summaries { window.set_summary_key("".into()) } else { window.set_service_key("".into()) }
+        let sender = self.keys.0.clone();
+        thread::spawn(move || sender.send(KeyNews::Saved(service_key::save(&host, &key))));
+    }
+
+    fn follow_keys(&mut self) {
+        while let Ok(news) = self.keys.1.try_recv() {
+            match news {
+                KeyNews::Found(urls, found) if urls == self.service_urls() => {
+                    self.window().set_service_key_saved(found[0]);
+                    self.window().set_summary_key_saved(found[1]);
+                }
+                KeyNews::Found(..) => {} // has been changed again
+                KeyNews::Saved(result) => {
+                    self.window().set_saving_key(false);
+                    self.look_for_keys();
+                    if let Err(error) = result {
+                        self.message("Can't save the key", &error);
+                    }
+                }
+            }
+        }
     }
 
     // -- summary and notes ------------------------------------------------
@@ -907,11 +1018,11 @@ impl App {
             return self.message("Already busy", "Please wait for the other transcript or summary, or cancel it first.");
         }
         let (choices, window) = (&self.settings.summary, self.window());
-        let service = summary::SERVICES.iter().position(|s| s.1 == choices.url).unwrap_or(summary::SERVICES.len());
-        window.set_summary_service(service as i32);
-        window.set_summary_url(choices.url.as_str().into());
-        window.set_summary_model(choices.model.as_str().into());
-        window.set_summary_key("".into());
+        if choices.model.is_empty() || transcript::allowed_host(&choices.url).is_none() {
+            return self.message("Please check the service", "Summaries need a service and a model. Choose them in the settings.");
+        }
+        let name = summary::SERVICES.iter().find(|s| s.1 == choices.url).map_or(&*choices.url, |s| s.0);
+        window.set_summary_how(format!("{name}, {}", choices.model).into());
         window.set_summary_instructions(choices.instructions.as_str().into());
         window.set_summary_previous(choices.previous);
         window.set_summary_has_previous(!self.previous_summary(session).is_empty());
@@ -920,30 +1031,32 @@ impl App {
         window.set_summary_asking(true);
     }
 
-    pub fn select_summary_service(&mut self, index: usize) {
-        let (_, url, model) = summary::SERVICES.get(index).copied().unwrap_or_default();
-        self.window().set_summary_url(url.into());
-        self.window().set_summary_model(model.into());
-        self.window().set_summary_key("".into()); // it belongs to the other service
+    /// What was typed isn't lost while people look at the settings.
+    pub fn keep_summary_texts(&mut self) {
+        let window = self.window();
+        let Some(session) = self.current.and_then(|i| self.sessions.get(i)) else { return };
+        let campaign = Self::campaign_name(session).to_owned();
+        self.settings.campaign_texts.insert(campaign, window.get_summary_setting().trim().into());
+        self.settings.summary.previous = window.get_summary_previous();
+        let instructions = window.get_summary_instructions();
+        if !instructions.trim().is_empty() {
+            self.settings.summary.instructions = instructions.trim().into();
+        }
+        self.save_settings();
     }
 
     pub fn summary_closed(&mut self, confirmed: bool) {
         let window = self.window();
         if !confirmed {
-            window.set_summary_key("".into());
             return window.set_summary_asking(false);
         }
         let mut choices = summary::Choices {
-            url: window.get_summary_url().trim().into(),
-            model: window.get_summary_model().trim().into(),
             instructions: window.get_summary_instructions().trim().into(),
             previous: window.get_summary_previous(),
+            ..self.settings.summary.clone()
         };
         if choices.instructions.is_empty() {
             choices.instructions = summary::INSTRUCTIONS.into();
-        }
-        if choices.model.is_empty() || transcript::allowed_host(&choices.url).is_none() {
-            return self.message("Please check the service", "It needs a model and an address that starts with https://.");
         }
         self.save_now();
         let Some(session) = self.current.and_then(|i| self.sessions.get(i)).cloned() else { return };
@@ -959,10 +1072,8 @@ impl App {
         let lines = Transcript::load(&session.folder).unwrap_or_default().lines;
         let prompt = summary::prompt(&summary::Material { session: &session, lines: &lines,
             instructions: &choices.instructions, setting: &setting, previous: &previous, pages: pages.as_deref() });
-        let key = Some(window.get_summary_key().trim().to_owned()).filter(|key| !key.is_empty());
-        let request = Request { session: session.folder.clone(), engine: choices.engine(), language: String::new(), key,
+        let request = Request { session: session.folder.clone(), engine: choices.engine(), language: String::new(),
             audio_keys: Vec::new(), names: Vec::new(), summary: Some(prompt) };
-        window.set_summary_key("".into());
         window.set_summary_asking(false);
         self.settings.campaign_texts.insert(campaign.into(), text);
         self.settings.summary = choices;
@@ -1005,20 +1116,14 @@ impl App {
             }
             Err(_) => {}
         }
+        self.show_notes_folder();
     }
 
     fn show_notes_folder(&self) {
         let folder = self.settings.notes.as_ref().map(|folder| folder.display().to_string());
         self.window().set_notes_folder(folder.unwrap_or_default().into());
-        let note = self.current.and_then(|i| self.sessions.get(i)).zip(self.settings.notes.as_ref())
-            .and_then(|(session, root)| notebook::find(root, session));
-        self.window().set_notes_has_note(note.is_some());
-    }
-
-    pub fn open_notes(&mut self) {
-        self.save_now();
-        self.show_notes_folder();
-        self.window().set_notes_asking(true);
+        let session = self.current.and_then(|i| self.sessions.get(i));
+        self.window().set_notes_has_note(self.settings.notes.is_some() && session.is_some_and(|s| s.noted));
     }
 
     /// Write notes to this folder from now on, beginning with all sessions so far.
@@ -1052,8 +1157,9 @@ impl App {
     fn open_note(&mut self) {
         let note = self.current.and_then(|i| self.sessions.get(i)).zip(self.settings.notes.as_ref())
             .and_then(|(session, root)| notebook::find(root, session));
-        if let Some(path) = note {
-            open_outside(notebook::address(&path));
+        match note {
+            Some(path) => open_outside(notebook::address(&path)),
+            None => self.message("No note found", "It was deleted, or moved out of its campaign's folder."),
         }
     }
 
@@ -1094,58 +1200,38 @@ impl App {
         if self.job.is_some() {
             return self.message("Already busy", "Please wait for the other transcript or summary, or cancel it first.");
         }
-        let choices = &self.settings.transcribe;
-        let window = self.window();
-        let at = |position: Option<usize>, other: usize| position.unwrap_or(other) as i32;
-        window.set_transcribe_online(choices.online);
-        window.set_local_model(at(LOCAL_MODELS.iter().position(|m| m.name == choices.local_model), 0));
-        window.set_service(at(SERVICES.iter().position(|s| s.1 == choices.url), SERVICES.len()));
-        window.set_service_url(choices.url.as_str().into());
-        window.set_online_model(choices.online_model.as_str().into());
-        window.set_language(at(LANGUAGES.iter().position(|l| l.0 == choices.language), 0));
-        window.set_service_key("".into());
+        let (choices, window) = (&self.settings.transcribe, self.window());
+        let engine = if choices.online {
+            if choices.online_model.is_empty() || transcript::allowed_host(&choices.url).is_none() {
+                return self.message("Please check the service", "Online transcription needs a service and a model. \
+                    Choose them in the settings.");
+            }
+            let name = SERVICES.iter().find(|s| s.1 == choices.url).map_or(&*choices.url, |s| s.0);
+            format!("{name}, {}", choices.online_model)
+        } else {
+            let model = LOCAL_MODELS.iter().find(|m| m.name == choices.local_model).unwrap_or(&LOCAL_MODELS[0]);
+            format!("On this computer, {}", model.label)
+        };
+        let language = LANGUAGES.iter().find(|l| l.0 == choices.language).unwrap_or(&LANGUAGES[0]).1;
+        window.set_transcribe_how(format!("{engine}. Language: {}.", language.replace("Detect", "detect")).into());
         window.set_transcribe_asking(true);
-    }
-
-    pub fn select_service(&mut self, index: usize) {
-        let (_, url, model) = SERVICES.get(index).copied().unwrap_or_default();
-        self.window().set_service_url(url.into());
-        self.window().set_online_model(model.into());
-        self.window().set_service_key("".into()); // it belongs to the other service
     }
 
     pub fn transcribe_closed(&mut self, confirmed: bool) {
         let window = self.window();
-        let key = window.get_service_key().trim().to_owned();
-        window.set_service_key("".into());
-        if !confirmed {
-            return window.set_transcribe_asking(false);
-        }
-        let pick = |index: i32, count: usize| (index.max(0) as usize).min(count - 1);
-        let choices = Choices {
-            online: window.get_transcribe_online(),
-            local_model: LOCAL_MODELS[pick(window.get_local_model(), LOCAL_MODELS.len())].name.into(),
-            url: window.get_service_url().trim().into(),
-            online_model: window.get_online_model().trim().into(),
-            language: LANGUAGES[pick(window.get_language(), LANGUAGES.len())].0.into(),
-        };
-        if choices.online && (choices.online_model.is_empty() || transcript::allowed_host(&choices.url).is_none()) {
-            window.set_service_key(key.into()); // the dialog stays open below the message
-            return self.message("Please check the service", "It needs a model and an address that starts with https://.");
-        }
         window.set_transcribe_asking(false);
-        self.settings.transcribe = choices;
-        self.save_settings();
+        if !confirmed {
+            return;
+        }
         self.save_now(); // the transcription reads which tracks are muted
         let choices = &self.settings.transcribe;
         let Some(session) = self.current.and_then(|i| self.sessions.get(i)) else { return };
-        let key = Some(key).filter(|key| choices.online && !key.is_empty());
         let mut names: Vec<String> = session.people().into_iter().map(Into::into).collect();
         if let (Some(root), Some(campaign)) = (&self.settings.notes, &session.campaign) {
             names.extend(notebook::names(root, &campaign.name));
         }
         let request = Request { session: session.folder.clone(), engine: choices.engine(),
-            language: choices.language.clone(), key, audio_keys: vault::known_keys(), summary: None, names };
+            language: choices.language.clone(), audio_keys: vault::known_keys(), summary: None, names };
         match Job::start(&request) {
             Ok(job) => {
                 self.job = Some(job);
@@ -1546,7 +1632,7 @@ impl App {
                     self.save_settings();
                     self.show_rule();
                     self.message("Automatic deletion is off now",
-                        "It would have deleted audio in the new folder. You can turn it on again on the Record tab.");
+                        "It would have deleted audio in the new folder. You can turn it on again in the settings.");
                 }
                 self.show_info();
                 self.reload(None);
@@ -1854,6 +1940,7 @@ impl App {
         self.follow_bot();
         self.follow_setup();
         self.follow_job();
+        self.follow_keys();
         self.show_sources();
         while let Ok(picked) = self.picked.1.try_recv() {
             self.picked(picked);
@@ -2005,8 +2092,12 @@ fn connect(window: &AppWindow, app: &Shared) {
     on!(on_summary_edited, |app, text| app.summary_edited(&text));
     on!(on_open_summary, |app| app.open_summary());
     on!(on_summary_service_selected, |app, index| app.select_summary_service(index as usize));
+    on!(on_keep_summary_texts, |app| app.keep_summary_texts());
     on!(on_summary_closed, |app, confirmed| app.summary_closed(confirmed));
-    on!(on_open_notes, |app| app.open_notes());
+    on!(on_settings_opened, |app| app.look_for_keys());
+    on!(on_settings_changed, |app| app.settings_changed());
+    on!(on_save_service_key, |app| app.save_key(false));
+    on!(on_save_summary_key, |app| app.save_key(true));
     on!(on_notes_use_suggestion, |app| app.use_notes(Some(suggested_notes())));
     on!(on_notes_choose, |app| app.choose_notes());
     on!(on_notes_open, |app| app.open_note());

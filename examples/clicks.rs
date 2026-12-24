@@ -176,23 +176,33 @@ fn main() {
                 assert_eq!(ui.get_campaign(), 1);
                 ui.invoke_open_transcribe();
                 assert!(ui.get_transcribe_asking() && !ui.get_transcribe_online());
+                assert!(ui.get_transcribe_how().starts_with("On this computer, Fast"), "{}", ui.get_transcribe_how());
                 assert_eq!(ui.get_languages().row_data(ui.get_language() as usize).unwrap(), "German");
                 shot("ask-local");
+                ui.invoke_open_settings(); // as its button does
+                assert!(!ui.get_transcribe_asking() && ui.get_tab() == 2);
+                shot("settings-local");
                 ui.set_transcribe_online(true);
                 ui.set_service(1);
                 ui.invoke_service_selected(1);
                 assert_eq!(ui.get_online_model(), "whisper-large-v3-turbo");
-                ui.set_service_key("sk-secret".into());
-                shot("ask-online");
                 ui.set_service_url("http://example.com/v1".into()); // not encrypted
-                ui.invoke_transcribe_closed(true);
-                assert!(ui.get_transcribe_asking() && ui.get_dialog_title() == "Please check the service");
+                ui.invoke_settings_changed();
+                shot("settings-online");
+                ui.invoke_open_transcribe();
+                assert!(!ui.get_transcribe_asking() && ui.get_dialog_title() == "Please check the service");
                 press(Key::Return.into());
                 ui.set_service(1);
                 ui.invoke_service_selected(1);
                 ui.set_service_key("sk-secret".into());
+                ui.invoke_save_service_key();
+                assert!(ui.get_service_key().is_empty() && ui.get_saving_key());
+                ui.set_tab(1);
+                ui.invoke_open_transcribe();
+                assert_eq!(ui.get_transcribe_how(), "Groq, whisper-large-v3-turbo. Language: German.");
+                shot("ask-online");
                 ui.invoke_transcribe_closed(true);
-                assert!(!ui.get_transcribe_asking() && ui.get_service_key().is_empty() && ui.get_panel() == 1);
+                assert!(!ui.get_transcribe_asking() && ui.get_panel() == 1);
             }
             9 => {
                 app.borrow_mut().select_campaign(0); // last used with the channel that is gone now
@@ -231,14 +241,18 @@ fn main() {
                 assert_eq!(ui.get_transcript().row_data(0).unwrap().speaker, "Thorin");
                 assert_eq!(ui.get_transcript().row_data(1).unwrap().speaker, "Ana");
                 assert_eq!(ui.get_markers().row_data(0).unwrap().text, "Thorin joined");
-                click(40.0, 20.0);
-                click(850.0, 672.0); // the button for automatic deletion
+                assert!(ui.get_service_key_saved() && !ui.get_saving_key());
+                click(1053.0, 20.0); // the gear on the far right
+                assert_eq!(ui.get_tab(), 2);
+                shot("settings");
+                click(735.0, 176.0); // the button for automatic deletion
                 assert!(ui.get_cleanup_asking());
                 click(299.0, 341.0); // the last choice
                 assert_eq!(ui.get_cleanup_mode(), 2);
                 shot("cleanup");
                 press(Key::Escape.into());
                 assert!(!ui.get_cleanup_asking() && ui.get_cleanup_summary() == "off");
+                ui.set_tab(0);
                 ui.invoke_open_encryption();
                 assert_eq!((ui.get_encryption_key().as_str(), ui.get_encryption_existing().as_str()), ("", ""));
                 click(279.0, 192.0); // on
@@ -267,22 +281,27 @@ fn main() {
                 app.borrow_mut().toggle_play();
                 ui.set_panel(0);
                 shot("notes-panel");
-                app.borrow_mut().open_notes();
-                assert!(ui.get_notes_asking() && ui.get_notes_folder().is_empty() && !ui.get_notes_has_note());
-                shot("notes-off");
+                assert!(ui.get_notes_folder().is_empty() && !ui.get_notes_has_note());
                 let notes = std::path::PathBuf::from(std::env::var("E2E_SHOTS").unwrap()).join("notes");
                 app.borrow_mut().use_notes(Some(notes.clone()));
-                assert!(ui.get_notes_has_note());
+                assert!(ui.get_notes_has_note() && !ui.get_notes_folder().is_empty());
                 shot("notes-on");
-                press(Key::Escape.into());
-                assert!(!ui.get_notes_asking());
                 std::fs::write(notes.join("Curse of Strahd/Strahd.md"), "Counts are vampires").unwrap();
                 ui.set_panel(2);
                 app.borrow_mut().open_summary();
                 assert!(ui.get_summary_asking() && !ui.get_summary_has_previous());
+                assert!(ui.get_summary_how().starts_with("Claude, "));
                 shot("ask-summary");
+                ui.set_summary_setting("Typed before".into());
+                ui.invoke_open_settings(); // as its button does
+                shot("settings-again");
+                send(WindowEvent::PointerScrolled { position: slint::LogicalPosition::new(400.0, 400.0), delta_x: 0.0, delta_y: -2000.0 });
+                shot("settings-end");
+                ui.set_tab(1);
+                app.borrow_mut().open_summary();
+                assert_eq!(ui.get_summary_setting(), "Typed before"); // still there
+                shot("ask-again");
                 ui.set_summary_setting("A gothic land. [[Nobody]]".into());
-                ui.set_summary_key("sk-claude".into());
                 ui.invoke_summary_closed(true);
                 assert_eq!(ui.get_dialog_title(), "Can't include a page");
                 press(Key::Return.into());
@@ -290,7 +309,7 @@ fn main() {
                 ui.set_summary_setting("A gothic land. [[Strahd]]".into());
                 assert!(ui.get_dialog_title().is_empty());
                 ui.invoke_summary_closed(true);
-                assert!(!ui.get_summary_asking() && ui.get_summary_key().is_empty());
+                assert!(!ui.get_summary_asking());
                 ui.set_tab(0);
                 click(95.0, 580.0);
             }

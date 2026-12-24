@@ -67,7 +67,8 @@ settings = json.load(open(sys.argv[1] + "/../config/pnp-recorder/settings.json")
 items = json.load(open(sys.argv[1] + "/../one-password.json"))
 assert [item["title"] for item in items] == ["PnP Recorder audio key " + settings["key"]], settings
 assert settings["on"] and settings["store"] == "one_password", settings
-assert files(sys.argv[1] + "/../secrets/*") == [], "the key should have moved"
+secrets = {name: open(sys.argv[1] + "/../secrets/" + name).read() for name in files(sys.argv[1] + "/../secrets/*")}
+assert list(secrets.values()) == ["sk-secret"] and "api.groq.com" in list(secrets)[0], "the audio key should have moved"
 notes = sorted(glob.glob(sys.argv[1] + "/../notes/Curse of Strahd/Sessions/*.md"))
 assert len(notes) == 2, notes # the second one was written when the recording stopped
 note = open(notes[0]).read()

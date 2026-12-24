@@ -1,11 +1,10 @@
 //! Started by the recorder. Takes a request on its input and reports progress.
 
 use std::io::Write;
-use std::process::Stdio;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use pnp_recorder::pipewire::command;
+use pnp_recorder::service_key;
 use pnp_recorder::settings::Settings;
 use pnp_recorder::vault::{self, Key};
 use pnp_recorder::transcript::{Engine, Report, Request, allowed_host};
@@ -30,26 +29,6 @@ fn progress(text: &str) -> impl Fn(f32) {
     }
 }
 
-/// Where the key for a service is kept in the password store.
-fn secret(host: &str) -> [&str; 6] {
-    ["service", "pnp-recorder", "kind", "transcription-key", "host", host]
-}
-
-fn save_key(host: &str, key: &str) -> Result<(), String> {
-    let mut child = command("secret-tool").arg("store").arg(format!("--label=PnP Recorder key for {host}"))
-        .args(secret(host)).stdin(Stdio::piped()).spawn().map_err(|e| format!("Can't run secret-tool: {e}"))?;
-    let written = child.stdin.take().unwrap().write_all(key.as_bytes());
-    match child.wait() {
-        Ok(status) if status.success() && written.is_ok() => Ok(()),
-        _ => Err("The API key could not be saved in your password store.".into()),
-    }
-}
-
-fn load_key(host: &str) -> Option<String> {
-    let output = command("secret-tool").arg("lookup").args(secret(host)).stdout(Stdio::piped()).output().ok()?;
-    Some(String::from_utf8_lossy(&output.stdout).trim().to_owned()).filter(|key| !key.is_empty())
-}
-
 fn transcribe() -> Result<(), String> {
     let mut line = String::new();
     std::io::stdin().read_line(&mut line).map_err(|e| e.to_string())?;
@@ -71,12 +50,9 @@ fn transcribe() -> Result<(), String> {
             if model.is_empty() {
                 return Err("Please enter a model.".into());
             }
-            let key = match request.key.as_deref().map(str::trim).filter(|key| !key.is_empty()) {
-                Some(key) => { save_key(host, key)?; Some(key.to_owned()) }
-                None => load_key(host),
-            };
+            let key = service_key::load(host);
             if key.is_none() && url.starts_with("https") {
-                return Err(format!("There is no API key for {host} yet. Please enter one."));
+                return Err(format!("There is no API key for {host} yet. Please enter one in the settings."));
             }
             if let Some(prompt) = &request.summary {
                 report(&Report::Progress { text: "Summarising".into(), done: -1.0 });

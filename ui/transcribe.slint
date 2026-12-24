@@ -1,5 +1,4 @@
-import { Button, ComboBox, LineEdit, ListView, Palette } from "std-widgets.slint";
-import { Choice } from "choice.slint";
+import { Button, ListView, Palette } from "std-widgets.slint";
 
 export struct LineItem { time: string, speaker: string, color: color, text: string }
 
@@ -82,30 +81,14 @@ export component TranscriptView inherits VerticalLayout {
     }
 }
 
-component Setting inherits HorizontalLayout {
-    in property <string> name;
-    spacing: 10px;
-    Text { width: 90px; text: root.name; color: Palette.foreground; vertical-alignment: center; }
-    @children
-}
-
-// Asks how to transcribe a session.
+// Asks whether to transcribe a session.
 export component TranscribeDialog inherits Rectangle {
-    in-out property <bool> online;
-    in property <[string]> local-models;
-    in-out property <int> local-model;
-    in property <[string]> services; // the last one is any other service
-    in-out property <int> service;
-    in-out property <string> url;
-    in-out property <string> online-model;
-    in-out property <string> key;
-    in property <[string]> languages;
-    in-out property <int> language;
+    in property <bool> online;
+    in property <string> how;
     in property <bool> replaces;
     in property <bool> has-notes;
-    callback service-selected(int);
+    callback change;
     callback closed(bool);
-    property <bool> other: root.service == root.services.length - 1;
     background: #00000080;
     TouchArea { }
     FocusScope {
@@ -125,50 +108,7 @@ export component TranscribeDialog inherits Rectangle {
                 padding: 20px;
                 spacing: 10px;
                 Text { text: "Transcribe this session"; color: Palette.foreground; font-size: 17px; font-weight: 700; }
-                Choice {
-                    text: "On this computer";
-                    chosen: !root.online;
-                    clicked => { root.online = false; }
-                }
-                Choice {
-                    text: "With an online service";
-                    chosen: root.online;
-                    clicked => { root.online = true; }
-                }
-                if !root.online: Setting {
-                    name: "Model";
-                    ComboBox { horizontal-stretch: 1; model: root.local-models; current-index <=> root.local-model; }
-                }
-                if root.online: Setting {
-                    name: "Service";
-                    ComboBox {
-                        horizontal-stretch: 1;
-                        model: root.services;
-                        current-index <=> root.service;
-                        selected => { root.service-selected(self.current-index); }
-                    }
-                }
-                if root.online && root.other: Setting {
-                    name: "Address";
-                    LineEdit { horizontal-stretch: 1; text <=> root.url; placeholder-text: "https://example.com/v1"; }
-                }
-                if root.online: Setting {
-                    name: "Model";
-                    LineEdit { horizontal-stretch: 1; text <=> root.online-model; }
-                }
-                if root.online: Setting {
-                    name: "API key";
-                    LineEdit {
-                        horizontal-stretch: 1;
-                        input-type: password;
-                        text <=> root.key;
-                        placeholder-text: "Leave empty to use the saved key";
-                    }
-                }
-                Setting {
-                    name: "Language";
-                    ComboBox { horizontal-stretch: 1; model: root.languages; current-index <=> root.language; }
-                }
+                Text { text: root.how; color: Palette.foreground; font-weight: 700; wrap: word-wrap; }
                 Text {
                     text: (root.online
                         ? "Everyone's voices" + (root.has-notes ? " and the names of your pages" : "") + " are sent to this service, which may charge for it. Ask your players first."
@@ -179,8 +119,9 @@ export component TranscribeDialog inherits Rectangle {
                     wrap: word-wrap;
                 }
                 HorizontalLayout {
-                    alignment: end;
                     spacing: 8px;
+                    Button { text: "Change in settings"; clicked => { root.change(); } }
+                    Rectangle { horizontal-stretch: 1; }
                     Button { text: "Transcribe"; primary: true; clicked => { root.closed(true); } }
                     Button { text: "Cancel"; clicked => { root.closed(false); } }
                 }

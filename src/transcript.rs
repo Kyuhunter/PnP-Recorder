@@ -146,8 +146,6 @@ pub struct Request {
     pub session: PathBuf,
     pub engine: Engine,
     pub language: String,
-    /// A new key to remember for this service.
-    pub key: Option<String>,
     /// Keys for encrypted audio.
     #[serde(default)]
     pub audio_keys: Vec<String>,

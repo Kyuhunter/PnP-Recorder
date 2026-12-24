@@ -258,7 +258,7 @@ fn summaries_come_from_either_kind_of_service() {
 
 #[test]
 fn names_are_passed_on_as_hints() {
-    let folder = session("names");
+    let folder = session("hints");
     let names: Vec<String> = ["Strahd", "a <b>", "Barovia"].into_iter().map(Into::into).chain((0..200).map(|i| format!("Name {i}"))).collect();
     for (model, hint) in [("whisper-x", "name=\"prompt\"\r\n\r\nStrahd, Barovia, Name 0, "),
         ("gpt-transcribe", "name=\"keywords[]\"\r\n\r\nBarovia\r\n"),

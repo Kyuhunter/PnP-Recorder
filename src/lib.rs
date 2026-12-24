@@ -8,6 +8,7 @@ pub mod flac;
 pub mod pipewire;
 pub mod notebook;
 pub mod player;
+pub mod service_key;
 pub mod session;
 pub mod settings;
 pub mod summary;

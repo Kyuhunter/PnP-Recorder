@@ -17,8 +17,8 @@ const HELP: &str = "Usage:
       --channel ID   skip the channel question
       --out FOLDER   where to save (default: the recorder's folder)
 
-To set the bot up, open PnP Recorder and click “Set up bot…” under Discord.";
-const SET_UP: &str = "Open PnP Recorder and click “Set up bot…” under Discord.";
+To set the bot up, open the settings of PnP Recorder.";
+const SET_UP: &str = "Set it up in the settings of PnP Recorder.";
 
 static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 
