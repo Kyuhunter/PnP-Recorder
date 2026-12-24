@@ -1,0 +1,54 @@
+//! What the app remembers between runs.
+
+use std::fs;
+use std::path::PathBuf;
+use std::process::Stdio;
+
+use serde::{Deserialize, Serialize};
+
+use crate::pipewire::command;
+
+#[derive(Serialize, Deserialize, Default)]
+pub struct Settings {
+    pub library: Option<PathBuf>,
+    /// Campaigns added by hand, which may not have any sessions yet.
+    #[serde(default)]
+    pub campaigns: Vec<String>,
+    /// The campaign new sessions go to.
+    pub campaign: Option<String>,
+    /// Whether the Discord bot records too, and the voice channel it joins.
+    #[serde(default)]
+    pub bot: bool,
+    pub bot_channel: Option<u64>,
+    /// Selected sources as (key, name). None until the first choice is made.
+    pub sources: Option<Vec<(String, String)>>,
+}
+
+pub fn home() -> PathBuf {
+    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default()
+}
+
+fn settings_path() -> PathBuf {
+    std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p| p.is_absolute())
+        .unwrap_or_else(|| home().join(".config")).join("pnp-recorder/settings.json")
+}
+
+impl Settings {
+    pub fn load() -> Self {
+        fs::read(settings_path()).ok()
+            .and_then(|data| serde_json::from_slice(&data).ok()).unwrap_or_default()
+    }
+
+    pub fn save(&self) -> std::io::Result<()> {
+        let path = settings_path();
+        fs::create_dir_all(path.parent().unwrap())?;
+        fs::write(path, serde_json::to_vec_pretty(self)?)
+    }
+}
+
+pub fn default_library() -> PathBuf {
+    let music = command("xdg-user-dir").arg("MUSIC").stdout(Stdio::piped()).output().ok()
+        .map(|out| PathBuf::from(String::from_utf8_lossy(&out.stdout).trim()))
+        .filter(|path| path.is_absolute()).unwrap_or_else(|| home().join("Music"));
+    music.join("PnP Sessions")
+}

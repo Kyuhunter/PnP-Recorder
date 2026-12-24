@@ -1,0 +1,1149 @@
+//! Connects the window to the recorder and the player.
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::rc::Rc;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use slint::{Color, CloseRequestResponse, ComponentHandle, Model, ModelRc, SharedString, VecModel};
+
+use crate::bot::{Link, Order, Report, VoiceChannel, mute_backup};
+use crate::capture::Capture;
+use crate::pipewire::{DISCORD_KEY, Graph, Kind, Source, command};
+use crate::player::{Export, Player, codec};
+use crate::settings::{Settings, default_library, home};
+use crate::session::{Campaign, Recording, Session, Track, format_time};
+use crate::waveform::{COLORS, LANE_HEIGHT, View, loudness};
+
+slint::include_modules!();
+
+const SPEEDS: [f64; 5] = [0.75, 1.0, 1.25, 1.5, 2.0];
+const TICK: Duration = Duration::from_millis(50);
+
+struct Row {
+    source: Source,
+    capture: Option<Capture>,
+    shown_level: f32,
+}
+
+/// Someone the bot hears.
+struct Voice {
+    name: String,
+    file: String,
+    /// The bot owner, whose voice the microphone records too.
+    own: bool,
+    peak: f32,
+    shown_level: f32,
+}
+
+/// The Discord bot, as far as the window is concerned.
+#[derive(Default)]
+struct BotState {
+    link: Option<Link>,
+    status: String,
+    channels: Vec<VoiceChannel>,
+    /// Whether it was told to take part in the current recording.
+    asked: bool,
+    /// Whether it failed during the current recording.
+    failed: bool,
+    players: Vec<Voice>,
+}
+
+/// What to do when the current dialog is confirmed.
+enum Dialog {
+    Message,
+    NewCampaign,
+    Quit,
+    Trash,
+    Replace(PathBuf),
+    Export(Export),
+}
+
+/// Answers from the system's file dialogs, which run beside the app.
+enum Picked {
+    Library(PathBuf),
+    Export(PathBuf),
+}
+
+pub struct App {
+    window: slint::Weak<AppWindow>,
+    graph: Graph,
+    settings: Settings,
+    library: PathBuf,
+    rows: Vec<Row>,
+    shown_rows: Vec<String>,
+    recording: Option<Recording>,
+    reported: Vec<String>,
+    bot: BotState,
+    info_due: Instant,
+
+    /// All campaigns by name, with the highest session number so far.
+    campaigns: BTreeMap<String, u32>,
+    /// Which campaign's sessions Review shows. None shows all.
+    filter: Option<String>,
+    sessions: Vec<Session>, // those that pass the filter
+    current: Option<usize>,
+    peaks: Vec<Vec<u16>>,
+    view: View,
+    player: Player,
+    save_due: Option<Instant>,
+
+    dialogs: std::collections::VecDeque<(String, String, String, Dialog)>,
+    picked: (Sender<Picked>, Receiver<Picked>),
+    picking: std::sync::Arc<()>,
+
+    source_model: Rc<VecModel<SourceItem>>,
+    player_model: Rc<VecModel<SourceItem>>,
+    session_model: Rc<VecModel<SessionItem>>,
+    track_model: Rc<VecModel<TrackItem>>,
+    marker_model: Rc<VecModel<MarkerItem>>,
+}
+
+type Shared = Rc<RefCell<App>>;
+
+impl App {
+    /// Create the window and start following audio sources.
+    pub fn start() -> Result<(AppWindow, Shared), slint::PlatformError> {
+        let window = AppWindow::new()?;
+        let settings = Settings::load();
+        let library = settings.library.clone().unwrap_or_else(default_library);
+        let mut app = Self {
+            window: window.as_weak(),
+            graph: Graph::start(),
+            library,
+            rows: Vec::new(),
+            shown_rows: Vec::new(),
+            recording: None,
+            reported: Vec::new(),
+            bot: BotState::default(),
+            info_due: Instant::now(),
+            campaigns: BTreeMap::new(),
+            filter: None,
+            sessions: Vec::new(),
+            current: None,
+            peaks: Vec::new(),
+            view: View::new(1.0),
+            player: Player::new(),
+            save_due: None,
+            dialogs: Default::default(),
+            picked: channel(),
+            picking: Default::default(),
+            source_model: Default::default(),
+            player_model: Default::default(),
+            session_model: Default::default(),
+            track_model: Default::default(),
+            marker_model: Default::default(),
+            settings,
+        };
+        window.set_sources(app.source_model.clone().into());
+        window.set_players(app.player_model.clone().into());
+        window.set_sessions(app.session_model.clone().into());
+        window.set_tracks(app.track_model.clone().into());
+        window.set_markers(app.marker_model.clone().into());
+
+        app.add_row(Source::discord());
+        match app.settings.sources.clone() {
+            Some(saved) => {
+                for (key, name) in saved {
+                    app.add_row(Source::from_key(&key, &name));
+                    app.set_capturing(&key, true);
+                }
+            }
+            None => app.set_capturing(DISCORD_KEY, true), // the default mic follows in tick()
+        }
+        if app.settings.bot {
+            app.set_bot(true);
+        }
+        app.reload(None);
+        app.tick();
+        let app = Rc::new(RefCell::new(app));
+        connect(&window, &app);
+        Ok((window, app))
+    }
+
+    fn window(&self) -> AppWindow {
+        self.window.upgrade().expect("the window outlives the app")
+    }
+
+    // -- sources ----------------------------------------------------------
+
+    fn add_row(&mut self, source: Source) {
+        if !self.rows.iter().any(|row| row.source.key == source.key) {
+            let index = self.rows.partition_point(|row| row.source.kind <= source.kind);
+            self.rows.insert(index, Row { source, capture: None, shown_level: 0.0 });
+        }
+    }
+
+    fn set_capturing(&mut self, key: &str, on: bool) {
+        let Some(row) = self.rows.iter_mut().find(|row| row.source.key == key) else { return };
+        if on == row.capture.is_some() || (!on && self.recording.is_some()) {
+            return;
+        }
+        row.capture = on.then(|| Capture::start(&self.graph, row.source.clone()));
+        row.shown_level = 0.0;
+        if let (Some(recording), Some(capture)) = (&mut self.recording, &row.capture)
+            && let Err(error) = recording.add(capture) {
+            self.message("Can't record this source", &error.to_string());
+        }
+    }
+
+    pub fn toggle_source(&mut self, index: usize, on: bool) {
+        let Some(key) = self.rows.get(index).map(|row| row.source.key.clone()) else { return };
+        self.set_capturing(&key, on);
+        self.remember_sources();
+        self.show_sources();
+    }
+
+    fn remember_sources(&mut self) {
+        self.settings.sources = Some(self.rows.iter().filter(|row| row.capture.is_some())
+            .map(|row| (row.source.key.clone(), row.source.name.clone())).collect());
+        self.save_settings();
+    }
+
+    fn save_settings(&mut self) {
+        if let Err(error) = self.settings.save() {
+            self.message("Can't save settings", &error.to_string());
+        }
+    }
+
+    fn show_sources(&mut self) {
+        let present = self.graph.sources();
+        for source in present.values() {
+            self.add_row(source.clone());
+        }
+        if self.settings.sources.is_none()
+            && let Some(mic) = self.graph.default_mic() && present.contains_key(&mic) {
+            self.set_capturing(&mic, true);
+            self.remember_sources();
+        }
+        self.rows.retain(|row| row.capture.is_some() || row.source.key == DISCORD_KEY
+            || present.contains_key(&row.source.key));
+        if !self.rows.iter().map(|row| &row.source.key).eq(&self.shown_rows) {
+            // Clicked checkboxes stop following the model, so make new ones.
+            self.shown_rows = self.rows.iter().map(|row| row.source.key.clone()).collect();
+            self.source_model.clear();
+        }
+
+        let mut previous = None;
+        for (index, row) in self.rows.iter_mut().enumerate() {
+            let here = present.contains_key(&row.source.key);
+            let kind = row.source.kind;
+            let heading = match kind {
+                _ if previous == Some(kind) => "",
+                Kind::App => "Applications",
+                Kind::Mic => "Microphones",
+                Kind::Out => "Everything playing through a device",
+            };
+            previous = Some(kind);
+            let error = row.capture.as_ref().map(Capture::error).unwrap_or_default();
+            let status = match &row.capture {
+                None if here => "",
+                None => "not running",
+                Some(_) if !error.is_empty() => &error,
+                Some(_) if !here && kind == Kind::App => "waiting for audio",
+                Some(_) if !here => "not connected",
+                Some(capture) if capture.running() => "",
+                Some(_) => "starting…",
+            };
+            let peak = row.capture.as_ref().map_or(0.0, Capture::take_level);
+            row.shown_level = loudness(peak).max(row.shown_level - 0.05);
+            let item = SourceItem {
+                heading: heading.into(),
+                name: row.source.name.as_str().into(),
+                status: status.into(),
+                checked: row.capture.is_some(),
+                locked: row.capture.is_some() && self.recording.is_some(),
+                // Whole pixels only, so silence causes no redraws.
+                level: if row.capture.is_some() { (row.shown_level * 150.0).round() / 150.0 } else { -1.0 },
+                clipping: peak > 0.98,
+            };
+            update_row(&self.source_model, index, item);
+        }
+        self.window().set_can_record(self.bot.link.is_some() || self.rows.iter().any(|row| row.capture.is_some()));
+    }
+
+    /// Names of the ticked sources.
+    pub fn selected(&self) -> Vec<&str> {
+        self.rows.iter().filter(|row| row.capture.is_some()).map(|row| &*row.source.name).collect()
+    }
+
+    pub fn is_recording(&self) -> bool {
+        self.recording.is_some()
+    }
+
+    // -- Discord bot ------------------------------------------------------
+
+    /// Start or end the bot. It can't be ended while it is recording.
+    fn set_bot(&mut self, on: bool) {
+        if on && self.bot.link.is_none() {
+            match Link::start() {
+                Ok(link) => (self.bot.link, self.bot.status) = (Some(link), "connecting…".into()),
+                Err(error) => self.bot.status = format!("can't start the bot: {error}"),
+            }
+        } else if !on && !self.bot.asked {
+            self.bot.link = None;
+            self.bot.status.clear();
+            self.bot.channels.clear();
+        }
+        self.show_bot_channels();
+        self.show_bot();
+    }
+
+    pub fn toggle_bot(&mut self, on: bool) {
+        self.set_bot(on);
+        self.settings.bot = on;
+        self.save_settings();
+    }
+
+    pub fn select_bot_channel(&mut self, index: i32) {
+        self.settings.bot_channel = usize::try_from(index).ok()
+            .and_then(|index| self.bot.channels.get(index)).map(|channel| channel.id);
+        self.save_settings();
+    }
+
+    /// The remembered channel, or else the one with the most people.
+    fn bot_channel(&self) -> Option<usize> {
+        let channels = &self.bot.channels;
+        channels.iter().position(|c| Some(c.id) == self.settings.bot_channel)
+            .or_else(|| (0..channels.len()).rev().max_by_key(|i| channels[*i].people))
+    }
+
+    fn show_bot_channels(&self) {
+        let window = self.window();
+        let names: Vec<SharedString> = self.bot.channels.iter().map(|channel| match channel.people {
+            0 => channel.name.as_str().into(),
+            people => format!("{} ({people})", channel.name).into(),
+        }).collect();
+        window.set_bot_channels(ModelRc::new(VecModel::from(names)));
+        window.set_bot_channel(self.bot_channel().map_or(-1, |index| index as i32));
+    }
+
+    fn show_bot(&mut self) {
+        let window = self.window();
+        window.set_bot_on(self.bot.link.is_some());
+        window.set_bot_locked(self.bot.asked && self.bot.link.is_some());
+        window.set_bot_status(self.bot.status.as_str().into());
+        let mic = self.rows.iter().any(|row| row.capture.is_some() && row.source.kind == Kind::Mic);
+        for (index, player) in self.bot.players.iter_mut().enumerate() {
+            let peak = std::mem::take(&mut player.peak);
+            player.shown_level = loudness(peak).max(player.shown_level - 0.05);
+            let item = SourceItem {
+                heading: "".into(),
+                name: player.name.as_str().into(),
+                status: if player.own && mic { "backup of your mic" } else { "" }.into(),
+                checked: true,
+                locked: true,
+                level: (player.shown_level * 150.0).round() / 150.0,
+                clipping: peak > 0.98,
+            };
+            update_row(&self.player_model, index, item);
+        }
+        while self.player_model.row_count() > self.bot.players.len() {
+            self.player_model.remove(self.player_model.row_count() - 1);
+        }
+    }
+
+    fn follow_bot(&mut self) {
+        while let Some(report) = self.bot.link.as_ref().and_then(|link| link.next(Duration::ZERO)) {
+            self.bot_report(report);
+        }
+        if let (Some(recording), Some(channel), false) = (&self.recording, self.bot_channel(), self.bot.asked)
+            && let Some(link) = &mut self.bot.link {
+            self.bot.asked = true;
+            self.bot.status = "joining the call…".into();
+            link.send(&Order::Record { channel: self.bot.channels[channel].id,
+                folder: recording.session.folder.clone(), elapsed: recording.elapsed() });
+        }
+        self.show_bot();
+    }
+
+    /// Returns whether this was the last report of a recording.
+    fn bot_report(&mut self, report: Report) -> bool {
+        match report {
+            Report::Channels { channels } => {
+                if !self.bot.asked {
+                    self.bot.status = if channels.is_empty() { "no voice channels found" } else { "" }.into();
+                }
+                self.bot.channels = channels;
+                self.show_bot_channels();
+            }
+            Report::Connected => self.bot.status = "in the call".into(),
+            Report::Track { name, file, own } => {
+                let mic = self.rows.iter().any(|row| row.capture.is_some() && row.source.kind == Kind::Mic);
+                if let Some(recording) = &mut self.recording {
+                    let shown = if own { format!("{name} (Discord)") } else { name.clone() };
+                    recording.session.tracks.push(Track { name: shown, file: file.clone(), volume: 1.0,
+                        muted: own && mic });
+                    self.save_recording();
+                }
+                self.bot.players.push(Voice { name, file, own, peak: 0.0, shown_level: 0.0 });
+            }
+            Report::Levels { levels } => {
+                // After a restart of the bot, its new tracks are the last ones.
+                let first = self.bot.players.len().saturating_sub(levels.len());
+                for (player, level) in self.bot.players[first..].iter_mut().zip(levels) {
+                    player.peak = player.peak.max(level);
+                }
+            }
+            Report::Marker { time, text } => {
+                if let Some(recording) = &mut self.recording {
+                    recording.session.add_marker(time, &text);
+                    self.save_recording();
+                }
+            }
+            Report::Problem { text } => self.message("Problem with the Discord bot",
+                &format!("{text} The other tracks are still being recorded.")),
+            Report::Lost { text } => self.bot_failed(&text),
+            Report::Finished { errors } => {
+                if !errors.is_empty() {
+                    self.bot.failed = true;
+                    self.message("Some players' tracks have problems", &errors.join("\n"));
+                }
+                return true;
+            }
+            Report::Failed { text } => {
+                self.bot.link = None;
+                self.bot.channels.clear();
+                self.show_bot_channels();
+                if self.bot.asked {
+                    self.bot_failed(&text);
+                    self.bot.asked = false; // so that it can be ticked again
+                }
+                self.bot.status = text;
+                return true;
+            }
+        }
+        false
+    }
+
+    fn bot_failed(&mut self, text: &str) {
+        self.bot.status = "not recording".into();
+        if !self.bot.failed {
+            self.bot.failed = true;
+            self.message("The Discord bot stopped recording", &format!("{text}\n\nEverything else is still being \
+                recorded. What the bot has recorded so far is kept."));
+        }
+    }
+
+    fn save_recording(&mut self) {
+        if let Some(Err(error)) = self.recording.as_ref().map(|r| r.session.save())
+            && !self.reported.contains(&error.to_string()) {
+            self.reported.push(error.to_string());
+            self.message("Can't save the session", &error.to_string());
+        }
+    }
+
+    /// Have the bot complete its files, while the session can still take reports.
+    fn finish_bot(&mut self) {
+        if !self.bot.asked {
+            return;
+        }
+        let duration = self.recording.as_ref().map_or(0.0, Recording::elapsed);
+        if let Some(link) = &mut self.bot.link {
+            link.send(&Order::Stop { duration });
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut finished = false;
+        while !finished && self.bot.link.is_some() {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.bot.link.as_ref().and_then(|link| link.next(left)) {
+                Some(report) => finished = self.bot_report(report),
+                None => {
+                    self.bot_failed("It didn't answer in time.");
+                    self.bot.link = None;
+                    break;
+                }
+            }
+        }
+    }
+
+    // -- campaigns --------------------------------------------------------
+
+    /// The campaign and number the next recording gets.
+    fn next_session(&self) -> Option<Campaign> {
+        let name = self.settings.campaign.clone()?;
+        Some(Campaign { name, number: self.window().get_session_number().max(1) as u32 })
+    }
+
+    fn show_campaigns(&mut self) {
+        let index = |name: &Option<String>| name.as_ref()
+            .and_then(|name| self.campaigns.keys().position(|c| c == name)).map_or(0, |i| i as i32 + 1);
+        let names = |first: &str| {
+            let names = std::iter::once(first).chain(self.campaigns.keys().map(String::as_str));
+            ModelRc::new(VecModel::from(names.map(SharedString::from).collect::<Vec<_>>()))
+        };
+        let window = self.window();
+        window.set_campaigns(names("No campaign"));
+        window.set_campaign(index(&self.settings.campaign));
+        window.set_filters(names("All sessions"));
+        window.set_filter(index(&self.filter));
+        let latest = self.settings.campaign.as_ref().and_then(|name| self.campaigns.get(name));
+        window.set_session_number(latest.map_or(1, |number| *number as i32 + 1));
+        window.set_campaign_unused(latest == Some(&0));
+        self.show_default_title();
+    }
+
+    pub fn show_default_title(&self) {
+        let title = self.next_session().map(|campaign| campaign.default_title());
+        self.window().set_default_title(title.as_deref().unwrap_or("Session title (optional)").into());
+    }
+
+    /// Lists start with an entry for "none", so campaigns count from 1.
+    fn campaign_at(&self, index: i32) -> Option<String> {
+        self.campaigns.keys().nth(usize::try_from(index - 1).ok()?).cloned()
+    }
+
+    pub fn select_campaign(&mut self, index: i32) {
+        self.settings.campaign = self.campaign_at(index);
+        self.save_settings();
+        self.show_campaigns();
+    }
+
+    pub fn select_filter(&mut self, index: i32) {
+        self.filter = self.campaign_at(index);
+        self.reload(None);
+    }
+
+    pub fn add_campaign(&mut self, name: &str) {
+        let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+        if name.is_empty() {
+            return;
+        }
+        let existing = self.campaigns.keys().find(|c| c.to_lowercase() == name.to_lowercase()).cloned();
+        if existing.is_none() {
+            self.settings.campaigns.push(name.clone());
+            self.campaigns.insert(name.clone(), 0);
+        }
+        self.settings.campaign = existing.or(Some(name));
+        self.save_settings();
+        self.show_campaigns();
+    }
+
+    /// Remove the selected campaign, if it has no sessions.
+    pub fn remove_campaign(&mut self) {
+        if let Some(name) = self.settings.campaign.take_if(|name| self.campaigns.get(name) == Some(&0)) {
+            self.settings.campaigns.retain(|c| *c != name);
+            self.save_settings();
+            self.reload(None);
+        }
+    }
+
+    // -- recording --------------------------------------------------------
+
+    pub fn toggle_recording(&mut self) {
+        if self.recording.is_some() { self.stop_recording() } else { self.start_recording() }
+    }
+
+    fn start_recording(&mut self) {
+        let title = self.window().get_new_title();
+        let result = Recording::start(&self.library, title.trim(), self.next_session()).and_then(|mut recording| {
+            for capture in self.rows.iter().filter_map(|row| row.capture.as_ref()) {
+                if let Err(error) = recording.add(capture) {
+                    let _ = recording.stop(self.rows.iter().filter_map(|row| row.capture.as_ref()));
+                    return Err(error);
+                }
+            }
+            Ok(recording)
+        });
+        match result {
+            Ok(recording) => {
+                self.recording = Some(recording);
+                self.reported.clear();
+                (self.bot.asked, self.bot.failed) = (false, false);
+                self.bot.players.clear();
+                self.follow_bot();
+                self.window().set_recording(true);
+                self.show_sources();
+            }
+            Err(error) => self.message("Can't start recording", &error.to_string()),
+        }
+    }
+
+    pub fn stop_recording(&mut self) {
+        self.finish_bot();
+        let Some(recording) = self.recording.take() else { return };
+        let (mut session, mut errors) =
+            recording.stop(self.rows.iter().filter_map(|row| row.capture.as_ref()));
+        let own: Vec<_> = self.bot.players.iter().filter(|p| p.own).map(|p| p.file.clone()).collect();
+        mute_backup(&mut session, &Source::discord().name, &own, self.bot.failed);
+        if let Err(error) = session.save() {
+            errors.push(error.to_string());
+        }
+        self.bot.players.clear();
+        self.bot.asked = false;
+        if self.bot.link.is_some() {
+            self.bot.status.clear();
+        }
+        self.show_bot();
+        errors.retain(|error| !self.reported.contains(error));
+        if !errors.is_empty() {
+            self.message("Some tracks have problems", &errors.join("\n"));
+        }
+        let window = self.window();
+        window.set_recording(false);
+        window.set_new_title("".into());
+        window.set_marker_text("".into());
+        window.set_clock(format_time(0.0).into());
+        window.set_tab(1);
+        if self.filter.is_some() {
+            self.filter = session.campaign.as_ref().map(|c| c.name.clone());
+        }
+        self.info_due = Instant::now();
+        self.show_sources();
+        self.reload(Some(&session.folder));
+    }
+
+    pub fn mark(&mut self, text: &str) {
+        let Some(recording) = &mut self.recording else { return };
+        let time = recording.elapsed();
+        recording.session.add_marker(time, text.trim());
+        let saved = recording.session.save();
+        self.window().set_marker_text("".into());
+        self.window().set_info(format!("Marker added at {}", format_time(time)).into());
+        self.info_due = Instant::now() + Duration::from_secs(5);
+        if let Err(error) = saved {
+            self.message("Can't save the marker", &error.to_string());
+        }
+    }
+
+    fn show_info(&mut self) {
+        self.info_due = Instant::now() + Duration::from_secs(10);
+        let error = self.graph.error();
+        let text = if error.is_empty() {
+            let free = free_space(&self.library).map_or(String::new(), |gb| format!(" ({gb:.0} GB free)"));
+            format!("Saving to {}{free}", self.library.display())
+        } else {
+            error
+        };
+        self.window().set_info(text.into());
+        self.show_default_title(); // the date may have changed
+    }
+
+    // -- sessions ---------------------------------------------------------
+
+    fn reload(&mut self, select: Option<&Path>) {
+        self.save_now();
+        let wanted = select.map(Path::to_owned)
+            .or_else(|| Some(self.sessions.get(self.current?)?.folder.clone()));
+        let recording = self.recording.as_ref().map(|r| r.session.folder.clone());
+        self.sessions = Session::list(&self.library);
+        self.sessions.retain(|session| Some(&session.folder) != recording.as_ref());
+        self.campaigns = self.settings.campaigns.iter().map(|name| (name.clone(), 0)).collect();
+        for campaign in self.sessions.iter().filter_map(|s| s.campaign.as_ref()) {
+            let latest = self.campaigns.entry(campaign.name.clone()).or_default();
+            *latest = campaign.number.max(*latest);
+        }
+        self.filter.take_if(|name| !self.campaigns.contains_key(name));
+        self.settings.campaign.take_if(|name| !self.campaigns.contains_key(name));
+        if self.filter.is_some() {
+            self.sessions.retain(|s| s.campaign.as_ref().map(|c| &c.name) == self.filter.as_ref());
+        }
+        self.show_campaigns();
+        self.session_model.set_vec(self.sessions.iter().map(session_item).collect::<Vec<_>>());
+        let index = self.sessions.iter().position(|s| Some(&s.folder) == wanted.as_ref()).unwrap_or(0);
+        self.show_session((!self.sessions.is_empty()).then_some(index));
+    }
+
+    pub fn select_session(&mut self, index: usize) {
+        self.save_now();
+        self.show_session(Some(index));
+    }
+
+    fn show_session(&mut self, index: Option<usize>) {
+        self.current = index;
+        let session = index.and_then(|i| self.sessions.get(i));
+        self.player.load(session);
+        self.view = View::new(session.map_or(1.0, Session::length));
+        self.peaks = session.map_or(Vec::new(), |s| s.tracks.iter().map(|t| s.peaks(t)).collect());
+        let window = self.window();
+        window.set_current_session(index.map_or(-1, |i| i as i32));
+        window.set_session_title(session.map_or("", |s| &s.title).into());
+        window.set_notes(session.map_or("", |s| &s.notes).into());
+        self.track_model.set_vec(session.map_or(Vec::new(), |s| {
+            s.tracks.iter().enumerate().map(|(i, track)| {
+                let (r, g, b) = COLORS[i % COLORS.len()];
+                TrackItem { name: track.name.as_str().into(), color: Color::from_rgb_u8(r, g, b),
+                    volume: track.volume, muted: track.muted }
+            }).collect()
+        }));
+        self.show_markers();
+        self.show_timeline();
+        self.show_playback();
+    }
+
+    fn session(&mut self) -> Option<&mut Session> {
+        self.sessions.get_mut(self.current?)
+    }
+
+    fn save_soon(&mut self) {
+        self.save_due = Some(Instant::now() + Duration::from_millis(500));
+    }
+
+    fn save_now(&mut self) {
+        if self.save_due.take().is_some()
+            && let Some(Err(error)) = self.session().map(|s| s.save()) {
+            self.message("Can't save changes", &error.to_string());
+        }
+    }
+
+    pub fn edited(&mut self, title: &str, notes: &str) {
+        let Some(session) = self.session() else { return };
+        let title = title.trim();
+        session.title = if title.is_empty() {
+            session.folder.file_name().unwrap_or_default().to_string_lossy().into()
+        } else {
+            title.into()
+        };
+        session.notes = notes.into();
+        let item = session_item(session);
+        update_row(&self.session_model, self.current.unwrap(), item);
+        self.save_soon();
+    }
+
+    pub fn set_mix(&mut self, index: usize, volume: Option<f32>, muted: Option<bool>) {
+        let Some(track) = self.session().and_then(|s| s.tracks.get_mut(index)) else { return };
+        track.volume = volume.unwrap_or(track.volume);
+        track.muted = muted.unwrap_or(track.muted);
+        let (gain, track_volume, track_muted) = (track.gain(), track.volume, track.muted);
+        self.player.set_gain(index, gain);
+        if let Some(mut item) = self.track_model.row_data(index) {
+            (item.volume, item.muted) = (track_volume, track_muted);
+            update_row(&self.track_model, index, item);
+        }
+        if muted.is_some() {
+            self.show_timeline();
+        }
+        self.save_soon();
+    }
+
+    // -- timeline and markers ---------------------------------------------
+
+    pub fn show_timeline(&mut self) {
+        let window = self.window();
+        let width = window.get_wave_width();
+        if width < 1.0 {
+            return;
+        }
+        let scale = window.window().scale_factor();
+        let pixels = |size: f32| (size * scale).round().max(1.0) as u32;
+        let view = self.view;
+        let ticks: Vec<_> = view.ticks(width).map(|time| Tick {
+            fraction: view.fraction_of(time), label: format_time(time).into() }).collect();
+        window.set_ticks(ModelRc::new(VecModel::from(ticks)));
+        let session = self.current.and_then(|i| self.sessions.get(i));
+        let waves: Vec<_> = session.into_iter().flat_map(|s| &s.tracks).zip(&self.peaks).enumerate()
+            .map(|(i, (track, peaks))| view.draw(peaks, pixels(width), pixels(LANE_HEIGHT), i, track.muted))
+            .collect();
+        window.set_waves(ModelRc::new(VecModel::from(waves)));
+        window.set_view_size((view.span / view.length) as f32);
+        let hidden = view.length - view.span;
+        window.set_view_start(if hidden > 0.0 { (view.start / hidden) as f32 } else { 0.0 });
+        self.show_markers();
+        self.show_playback();
+    }
+
+    pub fn change_view(&mut self, change: impl FnOnce(&mut View)) {
+        let before = self.view;
+        change(&mut self.view);
+        if self.view != before {
+            self.show_timeline();
+        }
+    }
+
+    fn show_markers(&mut self) {
+        let markers = self.current.and_then(|i| self.sessions.get(i)).map_or(&[][..], |s| &s.markers);
+        for (i, marker) in markers.iter().enumerate() {
+            let item = MarkerItem { time: format_time(marker.time).into(),
+                text: marker.text.as_str().into(), fraction: self.view.fraction_of(marker.time) };
+            update_row(&self.marker_model, i, item);
+        }
+        while self.marker_model.row_count() > markers.len() {
+            self.marker_model.remove(self.marker_model.row_count() - 1);
+        }
+    }
+
+    pub fn add_marker(&mut self) {
+        let position = self.player.position();
+        if let Some(session) = self.session() {
+            session.add_marker(position, "");
+            self.save_soon();
+            self.marker_model.clear(); // as in remove_marker
+            self.show_markers();
+        }
+    }
+
+    pub fn rename_marker(&mut self, index: usize, text: &str) {
+        if let Some(marker) = self.session().and_then(|s| s.markers.get_mut(index)) {
+            marker.text = text.trim().into();
+            // The model isn't touched while typing, which would move the cursor.
+            self.save_soon();
+        }
+    }
+
+    pub fn remove_marker(&mut self, index: usize) {
+        if let Some(session) = self.session().filter(|s| index < s.markers.len()) {
+            session.markers.remove(index);
+            self.save_soon();
+            // Rebuild, because the text fields may hold unsynced edits.
+            self.marker_model.clear();
+            self.show_markers();
+        }
+    }
+
+    // -- playback ---------------------------------------------------------
+
+    pub fn toggle_play(&mut self) {
+        if self.player.playing() { self.player.pause() } else { self.player.play() }
+        self.show_playback();
+    }
+
+    pub fn seek(&mut self, seconds: f64) {
+        self.player.seek(seconds);
+        self.show_playback();
+    }
+
+    pub fn set_speed(&mut self, index: usize) {
+        self.player.set_speed(*SPEEDS.get(index).unwrap_or(&1.0));
+    }
+
+    pub fn position(&mut self) -> f64 {
+        self.player.position()
+    }
+
+    fn show_playback(&mut self) {
+        let playing = self.player.playing();
+        let position = self.player.position();
+        let view = self.view;
+        if playing && !(view.start..=view.start + view.span).contains(&position) {
+            self.view.set(position - view.span * 0.05, view.span);
+            if self.view != view {
+                return self.show_timeline(); // which comes back here
+            }
+        }
+        let error = self.player.take_error();
+        if !error.is_empty() {
+            self.message("Playback", &error);
+        }
+        let length = self.current.and_then(|i| self.sessions.get(i)).map_or(0.0, Session::length);
+        let window = self.window();
+        window.set_playing(playing);
+        window.set_playhead(if self.current.is_some() { self.view.fraction_of(position) } else { -1.0 });
+        window.set_time(format!("{} / {}", format_time(position), format_time(length)).into());
+    }
+
+    // -- dialogs and files ------------------------------------------------
+
+    fn message(&mut self, title: &str, text: &str) {
+        self.ask(title, text, "", Dialog::Message);
+    }
+
+    fn ask(&mut self, title: &str, text: &str, action: &str, dialog: Dialog) {
+        self.dialogs.push_back((title.into(), text.into(), action.into(), dialog));
+        self.show_dialog();
+    }
+
+    fn show_dialog(&self) {
+        let window = self.window();
+        let empty = String::new();
+        let (title, text, action, progress) = match self.dialogs.front() {
+            Some((title, text, action, dialog)) => (title, text, action,
+                if let Dialog::Export(export) = dialog { export.progress() } else { -1.0 }),
+            None => (&empty, &empty, &empty, -1.0),
+        };
+        window.set_dialog_title(title.into());
+        window.set_dialog_text(text.into());
+        window.set_dialog_action(action.into());
+        window.set_dialog_progress(progress);
+        let naming = matches!(self.dialogs.front(), Some((.., Dialog::NewCampaign)));
+        window.set_dialog_input(naming);
+        if !title.is_empty() && !naming {
+            window.invoke_focus_keys();
+        }
+    }
+
+    pub fn dialog_closed(&mut self, confirmed: bool) {
+        let Some((.., dialog)) = self.dialogs.pop_front() else { return };
+        self.show_dialog();
+        match dialog {
+            Dialog::Export(export) => export.cancel(),
+            Dialog::NewCampaign if confirmed => self.add_campaign(&self.window().get_dialog_value()),
+            Dialog::Quit if confirmed => self.quit(),
+            Dialog::Trash if confirmed => self.move_to_trash(),
+            Dialog::Replace(path) if confirmed => self.export_to(&path),
+            _ => {}
+        }
+    }
+
+    /// Whether the window may close now; asks first while recording.
+    fn may_close(&mut self) -> bool {
+        if self.recording.is_some() {
+            if !self.dialogs.iter().any(|(.., d)| matches!(d, Dialog::Quit)) {
+                self.ask("Still recording", "Stop the recording and quit? It will be saved.",
+                    "Stop and quit", Dialog::Quit);
+            }
+            return false;
+        }
+        true
+    }
+
+    /// Save everything and leave.
+    pub fn quit(&mut self) {
+        self.stop_recording();
+        self.save_now();
+        self.player.pause();
+        self.bot.link = None;
+        self.rows.clear();
+        self.graph.close();
+        let _ = slint::quit_event_loop();
+    }
+
+    fn pick(&mut self, program: Command, fallback: Command, wrap: fn(PathBuf) -> Picked) {
+        if std::sync::Arc::strong_count(&self.picking) > 1 {
+            return; // one file dialog at a time
+        }
+        let (sender, busy) = (self.picked.0.clone(), self.picking.clone());
+        thread::spawn(move || {
+            let _busy = busy;
+            for mut program in [program, fallback] {
+                if let Ok(output) = program.stdout(Stdio::piped()).output() {
+                    let text = String::from_utf8_lossy(&output.stdout);
+                    let path = text.trim_end_matches('\n');
+                    if output.status.success() && !path.is_empty() {
+                        let _ = sender.send(wrap(path.into()));
+                    }
+                    return;
+                }
+            }
+        });
+    }
+
+    fn choose_folder(&mut self) {
+        let start = self.library.ancestors().find(|p| p.exists()).unwrap_or(Path::new("/")).to_owned();
+        let mut kde = command("kdialog");
+        kde.args(["--title", "Where to keep sessions", "--getexistingdirectory"]).arg(&start);
+        let mut gnome = command("zenity");
+        gnome.args(["--file-selection", "--directory", "--title=Where to keep sessions"]);
+        self.pick(kde, gnome, Picked::Library);
+    }
+
+    fn choose_export(&mut self) {
+        let Some(session) = self.session() else { return };
+        let start = home().join(session.title.replace('/', "-") + ".mp3");
+        let mut kde = command("kdialog");
+        kde.args(["--title", "Export mix", "--getsavefilename"]).arg(&start)
+            .arg("MP3 (*.mp3)|Opus (*.ogg)|FLAC (*.flac)");
+        let mut gnome = command("zenity");
+        gnome.args(["--file-selection", "--save", "--title=Export mix"])
+            .arg(format!("--filename={}", start.display()));
+        self.pick(kde, gnome, Picked::Export);
+    }
+
+    fn picked(&mut self, picked: Picked) {
+        match picked {
+            Picked::Library(folder) => {
+                self.settings.library = Some(folder.clone());
+                self.save_settings();
+                self.save_now();
+                self.library = folder;
+                self.show_info();
+                self.reload(None);
+            }
+            Picked::Export(path) if codec(&path).is_some() => self.export_to(&path),
+            Picked::Export(path) => {
+                let mut name = path.into_os_string();
+                name.push(".mp3");
+                let path = PathBuf::from(name);
+                if path.exists() { // the file dialog asked about a different name
+                    self.ask("Replace file?", &format!("{} already exists.", path.display()),
+                        "Replace", Dialog::Replace(path));
+                } else {
+                    self.export_to(&path);
+                }
+            }
+        }
+    }
+
+    pub fn export_to(&mut self, path: &Path) {
+        let Some(session) = self.session() else { return };
+        let folder = path.parent().and_then(|p| p.canonicalize().ok());
+        if folder.is_some() && folder == session.folder.canonicalize().ok()
+            && session.tracks.iter().any(|t| path.file_name() == Some(t.file.as_ref())) {
+            return self.message("Export", "That would overwrite a recorded track.");
+        }
+        match Export::start(session, path) {
+            Ok(export) => self.ask("Exporting", &path.display().to_string(), "", Dialog::Export(export)),
+            Err(error) => self.message("Export", &error),
+        }
+    }
+
+    fn move_to_trash(&mut self) {
+        let Some(folder) = self.session().map(|s| s.folder.clone()) else { return };
+        self.save_now();
+        self.player.load(None);
+        match command("gio").arg("trash").arg("--").arg(&folder).stderr(Stdio::piped()).output() {
+            Ok(output) if output.status.success() => {}
+            Ok(output) => self.message("Can't move to trash", &String::from_utf8_lossy(&output.stderr)),
+            Err(error) => self.message("Can't move to trash", &error.to_string()),
+        }
+        self.reload(None);
+    }
+
+    // -- regular updates --------------------------------------------------
+
+    pub fn tick(&mut self) {
+        self.follow_bot();
+        self.show_sources();
+        while let Ok(picked) = self.picked.1.try_recv() {
+            self.picked(picked);
+        }
+        if let Some(recording) = &self.recording {
+            self.window().set_clock(format_time(recording.elapsed()).into());
+            let errors: Vec<_> = self.rows.iter().filter_map(|row| {
+                let error = row.capture.as_ref()?.write_error();
+                (!error.is_empty()).then(|| format!("{}: {error}", row.source.name))
+            }).filter(|error| !self.reported.contains(error)).collect();
+            for error in errors {
+                self.message("A track stopped recording", &error);
+                self.reported.push(error);
+            }
+        }
+        if Instant::now() >= self.info_due {
+            self.show_info();
+        }
+        if self.save_due.is_some_and(|due| Instant::now() >= due) {
+            self.save_now();
+        }
+        self.show_playback();
+        if let Some((.., Dialog::Export(export))) = self.dialogs.front() {
+            self.window().set_dialog_progress(export.progress());
+            if let Some(error) = export.result() {
+                self.dialogs.pop_front();
+                self.show_dialog();
+                if !error.is_empty() {
+                    self.message("Export failed", &error);
+                }
+            }
+        }
+    }
+}
+
+fn session_item(session: &Session) -> SessionItem {
+    let when = session.created.replace('T', " ");
+    let when = when.get(..16).unwrap_or(&when);
+    SessionItem { title: session.title.as_str().into(),
+        details: format!("{when} · {}", format_time(session.length())).into() }
+}
+
+/// Set a row only if it changed, to avoid needless redraws.
+fn update_row<T: Clone + PartialEq + 'static>(model: &VecModel<T>, index: usize, item: T) {
+    match model.row_data(index) {
+        Some(old) if old == item => {}
+        Some(_) => model.set_row_data(index, item),
+        None => model.push(item),
+    }
+}
+
+fn free_space(path: &Path) -> Option<f64> {
+    let path = path.ancestors().find(|p| p.exists())?;
+    let path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).ok()?;
+    // SAFETY: `path` is a valid C string and `stats` a valid place to write to.
+    unsafe {
+        let mut stats: libc::statvfs = std::mem::zeroed();
+        (libc::statvfs(path.as_ptr(), &mut stats) == 0)
+            .then(|| stats.f_bavail as f64 * stats.f_frsize as f64 / 1e9)
+    }
+}
+
+fn connect(window: &AppWindow, app: &Shared) {
+    /// Forward a window callback to a method on the app.
+    macro_rules! on {
+        ($setter:ident, |$app:ident $(, $arg:ident)*| $body:expr) => {{
+            let app = app.clone();
+            window.$setter(move |$($arg),*| {
+                #[allow(unused_mut)]
+                let mut $app = app.borrow_mut();
+                $body;
+            });
+        }};
+    }
+    on!(on_toggle_source, |app, index, on| app.toggle_source(index as usize, on));
+    on!(on_toggle_bot, |app, on| app.toggle_bot(on));
+    on!(on_select_bot_channel, |app, index| app.select_bot_channel(index));
+    on!(on_toggle_recording, |app| app.toggle_recording());
+    on!(on_select_campaign, |app, index| app.select_campaign(index));
+    on!(on_new_campaign, |app| {
+        app.window().set_dialog_value("".into());
+        app.ask("New campaign", "What is it called?", "Add", Dialog::NewCampaign);
+    });
+    on!(on_remove_campaign, |app| app.remove_campaign());
+    on!(on_number_edited, |app| app.show_default_title());
+    on!(on_select_filter, |app, index| app.select_filter(index));
+    on!(on_mark, |app, text| app.mark(&text));
+    on!(on_choose_folder, |app| app.choose_folder());
+    on!(on_select_session, |app, index| app.select_session(index as usize));
+    on!(on_edited, |app, title, notes| app.edited(&title, &notes));
+    on!(on_set_volume, |app, index, volume| app.set_mix(index as usize, Some(volume), None));
+    on!(on_set_muted, |app, index, muted| app.set_mix(index as usize, None, Some(muted)));
+    // Deferred, because layout can happen while the app is already borrowed.
+    let resized = app.clone();
+    window.on_wave_resized(move || {
+        let app = resized.clone();
+        slint::Timer::single_shot(Duration::ZERO, move || app.borrow_mut().show_timeline());
+    });
+    on!(on_seek_view, |app, at| { let time = app.view.time_at(f64::from(at)); app.seek(time) });
+    on!(on_zoom, |app, at, delta| app.change_view(|v| v.zoom(f64::from(at), f64::from(delta) / 60.0)));
+    on!(on_pan, |app, delta| app.change_view(|v| {
+        v.set(v.start - f64::from(delta) / 60.0 * v.span * 0.1, v.span);
+    }));
+    on!(on_scroll_to, |app, at| app.change_view(|v| v.set(f64::from(at) * (v.length - v.span), v.span)));
+    on!(on_toggle_play, |app| app.toggle_play());
+    on!(on_skip, |app, seconds| { let time = app.position() + f64::from(seconds); app.seek(time) });
+    on!(on_set_speed, |app, index| app.set_speed(index as usize));
+    on!(on_add_marker, |app| app.add_marker());
+    on!(on_jump_marker, |app, index| {
+        if let Some(time) = app.session().and_then(|s| Some(s.markers.get(index as usize)?.time)) {
+            app.seek(time);
+        }
+    });
+    on!(on_rename_marker, |app, index, text| app.rename_marker(index as usize, &text));
+    on!(on_remove_marker, |app, index| app.remove_marker(index as usize));
+    on!(on_export_mix, |app| app.choose_export());
+    on!(on_open_folder, |app| if let Some(session) = app.session() {
+        let folder = session.folder.clone();
+        // Waited for on its own thread, because children end with their thread.
+        thread::spawn(move || command("xdg-open").arg(folder).status());
+    });
+    on!(on_move_to_trash, |app| if let Some(session) = app.session() {
+        let text = format!("Move “{}” and its audio to the trash?", session.title);
+        app.ask("Move to trash?", &text, "Move to trash", Dialog::Trash);
+    });
+    on!(on_dialog_closed, |app, confirmed| app.dialog_closed(confirmed));
+
+    let closing = app.clone();
+    window.window().on_close_requested(move || {
+        let mut app = closing.borrow_mut();
+        if app.may_close() {
+            app.quit();
+            CloseRequestResponse::HideWindow
+        } else {
+            CloseRequestResponse::KeepWindowShown
+        }
+    });
+}
+
+/// Run `every_tick` 20 times a second for as long as the timer lives.
+pub fn start_ticking(app: &Shared, mut every_tick: impl FnMut(&mut App) + 'static) -> slint::Timer {
+    let timer = slint::Timer::default();
+    let app = app.clone();
+    timer.start(slint::TimerMode::Repeated, TICK, move || {
+        let mut app = app.borrow_mut();
+        app.tick();
+        every_tick(&mut app);
+    });
+    timer
+}
+

@@ -1,0 +1,23 @@
+[package]
+name = "pnp-bot"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+description = "Discord bot that records every speaker as a separate track"
+
+[dependencies]
+aes-gcm = "0.10"
+chacha20poly1305 = "0.10"
+davey = "=0.1.5"
+libc = "0.2"
+pnp-recorder = { path = ".." }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+
+[dev-dependencies]
+openmls = "0.8.1"
+openmls_basic_credential = "0.5"
+openmls_rust_crypto = "0.5.1"

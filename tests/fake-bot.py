@@ -1,0 +1,31 @@
+#!/usr/bin/python3
+"""Stands in for pnp-bot in tests/clicks.sh: two players, then a crash."""
+import json, os, subprocess, sys, threading, time
+
+def report(kind, **data):
+    print(json.dumps({"report": kind, **data}), flush=True)
+
+assert sys.argv[1:] == ["serve"]
+report("channels", channels=[{"id": 5, "name": "Quiet", "people": 0}, {"id": 2**60 + 1, "name": "Tavern", "people": 2}])
+recordings = 0
+for line in sys.stdin:
+    order = json.loads(line)
+    if order["order"] == "record":
+        assert order["channel"] == 2**60 + 1
+        recordings += 1
+        report("connected")
+        folder = order["folder"]
+        for number, name, own in ((1, "Ben", False), (2, "Ana", True)):
+            file = f"bot-{number:02}-{name.lower()}-{recordings}.flac"
+            subprocess.run(["ffmpeg", "-v", "error", "-i", os.environ["E2E_TONE"], "-t", "2", "-sample_fmt", "s16",
+                            f"{folder}/{file}"], check=True)
+            open(f"{folder}/{file[:-5]}.peaks", "wb").write(b"\0\x38" * 40)
+            report("track", name=name, file=file, own=own)
+        if recordings == 2:
+            sys.exit(1)
+        report("marker", time=0.5, text="Ben joined")
+        threading.Thread(target=lambda: [(report("levels", levels=[0.5, 0.1]), time.sleep(0.1)) for _ in range(60)],
+                         daemon=True).start()
+    else:
+        assert order["duration"] > 0
+        report("finished", errors=[])

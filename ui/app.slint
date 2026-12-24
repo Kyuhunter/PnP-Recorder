@@ -1,0 +1,722 @@
+import { Button, CheckBox, ComboBox, LineEdit, Palette, ScrollView, Slider, SpinBox, TextEdit } from "std-widgets.slint";
+
+export struct SourceItem {
+    heading: string,
+    name: string,
+    status: string,
+    checked: bool,
+    locked: bool,
+    level: float, // below zero hides the meter
+    clipping: bool,
+}
+
+export struct SessionItem { title: string, details: string }
+export struct TrackItem { name: string, color: color, volume: float, muted: bool }
+export struct MarkerItem { time: string, text: string, fraction: float }
+export struct Tick { fraction: float, label: string }
+
+component Meter inherits Rectangle {
+    in property <float> level;
+    in property <bool> clipping;
+    width: 150px;
+    height: 10px;
+    border-radius: 5px;
+    background: Palette.foreground.transparentize(85%);
+    Rectangle {
+        x: 0;
+        visible: root.level > 0.01;
+        width: max(10px, root.width * root.level);
+        border-radius: 5px;
+        background: root.clipping ? #e5484d : #2f9e78;
+    }
+}
+
+component Tab inherits Rectangle {
+    in property <string> text;
+    in property <bool> current;
+    callback clicked;
+    min-width: label.preferred-width + 36px;
+    height: 38px;
+    label := Text {
+        text: root.text;
+        color: Palette.foreground;
+        font-weight: root.current ? 700 : 400;
+    }
+    Rectangle {
+        y: parent.height - 3px;
+        height: 3px;
+        background: root.current ? Palette.accent-background : transparent;
+    }
+    area := TouchArea { clicked => { root.clicked(); } }
+    accessible-role: tab;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
+}
+
+export component AppWindow inherits Window {
+    title: root.recording ? "● Recording – PnP Recorder" : "PnP Recorder";
+    icon: @image-url("icon.svg");
+    preferred-width: 1080px;
+    preferred-height: 700px;
+    min-width: 760px;
+    min-height: 480px;
+    background: Palette.background;
+
+    in-out property <int> tab;
+
+    // Record
+    in property <[SourceItem]> sources;
+    in property <bool> recording;
+    in-out property <bool> bot-on;
+    in property <bool> bot-locked;
+    in property <string> bot-status;
+    in property <[string]> bot-channels;
+    in-out property <int> bot-channel: -1;
+    in property <[SourceItem]> players;
+    callback toggle-bot(bool);
+    callback select-bot-channel(int);
+    in property <bool> can-record;
+    in property <string> clock: "0:00:00";
+    in property <string> info;
+    in-out property <string> new-title;
+    in property <string> default-title;
+    in property <[string]> campaigns;
+    in-out property <int> campaign; // 0: none
+    in property <bool> campaign-unused;
+    in-out property <int> session-number: 1;
+    callback select-campaign(int);
+    callback new-campaign;
+    callback remove-campaign;
+    callback number-edited;
+    in-out property <string> marker-text;
+    callback toggle-source(int, bool);
+    callback toggle-recording;
+    callback mark(string);
+    callback choose-folder;
+
+    // Review
+    in property <[SessionItem]> sessions;
+    in property <[string]> filters;
+    in-out property <int> filter; // 0: all sessions
+    callback select-filter(int);
+    in property <int> current-session: -1;
+    in-out property <string> session-title;
+    in-out property <string> notes;
+    in property <[TrackItem]> tracks;
+    in property <[image]> waves;
+    in property <[Tick]> ticks;
+    in property <[MarkerItem]> markers;
+    in property <float> playhead: -1; // fraction of the visible part
+    in property <bool> playing;
+    in property <string> time;
+    in property <float> view-size: 1; // fraction of the session that is visible
+    in property <float> view-start; // 0..1 of the possible scroll range
+    out property <length> wave-width;
+    in-out property <int> speed: 1;
+    callback wave-resized;
+    callback select-session(int);
+    callback edited(string, string);
+    callback set-volume(int, float);
+    callback set-muted(int, bool);
+    callback seek-view(float);
+    callback zoom(float, float);
+    callback pan(float);
+    callback scroll-to(float);
+    callback toggle-play;
+    callback skip(float);
+    callback set-speed(int);
+    callback add-marker;
+    callback jump-marker(int);
+    callback rename-marker(int, string);
+    callback remove-marker(int);
+    callback export-mix;
+    callback open-folder;
+    callback move-to-trash;
+
+    // Dialog
+    in property <string> dialog-title;
+    in property <string> dialog-text;
+    in property <string> dialog-action; // empty: only an OK button
+    in property <float> dialog-progress: -1;
+    in property <bool> dialog-input;
+    in-out property <string> dialog-value;
+    callback dialog-closed(bool);
+
+    private property <length> lane: 76px;
+    private property <length> ruler: 24px;
+    private property <bool> asking: root.dialog-title != "";
+
+    public function focus-keys() { keys.focus(); }
+
+    forward-focus: keys;
+    keys := FocusScope {
+        key-pressed(event) => {
+            if (root.asking) {
+                if (event.text == Key.Escape) { root.dialog-closed(false); }
+                if (event.text == Key.Return) { root.dialog-closed(root.dialog-action != ""); }
+                return accept;
+            }
+            if (event.modifiers.control && event.text == "m") {
+                if (root.recording) {
+                    root.mark(root.marker-text);
+                } else if (root.tab == 1) {
+                    root.add-marker();
+                }
+                return accept;
+            }
+            if (root.tab == 1 && root.current-session >= 0) {
+                if (event.text == " ") { root.toggle-play(); return accept; }
+                if (event.text == Key.LeftArrow) { root.skip(-10); return accept; }
+                if (event.text == Key.RightArrow) { root.skip(10); return accept; }
+            }
+            reject
+        }
+
+        VerticalLayout {
+            HorizontalLayout {
+                alignment: start;
+                Tab {
+                    text: root.recording ? "● Recording" : "Record";
+                    current: root.tab == 0;
+                    clicked => { root.tab = 0; keys.focus(); }
+                }
+                Tab {
+                    text: "Review";
+                    current: root.tab == 1;
+                    clicked => { root.tab = 1; keys.focus(); }
+                }
+            }
+            Rectangle { height: 1px; background: Palette.border; }
+
+            if root.tab == 0: VerticalLayout {
+                padding: 20px;
+                padding-bottom: 12px;
+                spacing: 10px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    ComboBox {
+                        horizontal-stretch: 1;
+                        enabled: !root.recording;
+                        model: root.campaigns;
+                        current-index <=> root.campaign;
+                        selected => { root.select-campaign(self.current-index); keys.focus(); }
+                    }
+                    if root.campaign > 0: Text {
+                        text: "Session #";
+                        color: Palette.foreground;
+                        vertical-alignment: center;
+                    }
+                    if root.campaign > 0: SpinBox {
+                        width: 110px;
+                        enabled: !root.recording;
+                        minimum: 1;
+                        maximum: 9999;
+                        value <=> root.session-number;
+                        edited => { root.number-edited(); }
+                    }
+                    if root.campaign > 0 && root.campaign-unused: Button {
+                        text: "Remove";
+                        enabled: !root.recording;
+                        clicked => { root.remove-campaign(); keys.focus(); }
+                    }
+                    Button {
+                        text: "New campaign…";
+                        enabled: !root.recording;
+                        clicked => { root.new-campaign(); }
+                    }
+                }
+                LineEdit {
+                    placeholder-text: root.default-title;
+                    enabled: !root.recording;
+                    text <=> root.new-title;
+                }
+                ScrollView {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        alignment: start;
+                        Text {
+                            text: "Discord bot";
+                            color: Palette.foreground;
+                            font-weight: 700;
+                            height: 34px;
+                            vertical-alignment: bottom;
+                        }
+                        HorizontalLayout {
+                            height: 34px;
+                            padding-left: 10px;
+                            padding-right: 16px;
+                            spacing: 12px;
+                            CheckBox {
+                                text: "Record each player separately";
+                                checked <=> root.bot-on;
+                                enabled: !root.bot-locked;
+                                toggled => { root.toggle-bot(self.checked); }
+                            }
+                            Text {
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                horizontal-alignment: right;
+                                overflow: elide;
+                                text: root.bot-status;
+                                color: Palette.foreground;
+                                opacity: 0.65;
+                                vertical-alignment: center;
+                            }
+                            if root.bot-channels.length > 0: ComboBox {
+                                width: 280px;
+                                enabled: !root.recording;
+                                model: root.bot-channels;
+                                current-index <=> root.bot-channel;
+                                selected => { root.select-bot-channel(self.current-index); keys.focus(); }
+                            }
+                        }
+                        for player in root.players: HorizontalLayout {
+                            height: 30px;
+                            padding-left: 40px;
+                            padding-right: 16px;
+                            spacing: 12px;
+                            Text {
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                overflow: elide;
+                                text: player.name;
+                                color: Palette.foreground;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                text: player.status;
+                                color: Palette.foreground;
+                                opacity: 0.65;
+                                vertical-alignment: center;
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                Meter { level: player.level; clipping: player.clipping; }
+                            }
+                        }
+                        for source[i] in root.sources: VerticalLayout {
+                            if source.heading != "": Text {
+                                text: source.heading;
+                                color: Palette.foreground;
+                                font-weight: 700;
+                                height: 34px;
+                                vertical-alignment: bottom;
+                            }
+                            HorizontalLayout {
+                                height: 34px;
+                                padding-left: 10px;
+                                padding-right: 16px;
+                                spacing: 12px;
+                                CheckBox {
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    text: source.name;
+                                    checked: source.checked;
+                                    enabled: !source.locked;
+                                    toggled => { root.toggle-source(i, self.checked); }
+                                }
+                                Text {
+                                    text: source.status;
+                                    color: Palette.foreground;
+                                    opacity: 0.65;
+                                    vertical-alignment: center;
+                                }
+                                if source.level >= 0: VerticalLayout {
+                                    alignment: center;
+                                    Meter { level: source.level; clipping: source.clipping; }
+                                }
+                            }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 20px;
+                    alignment: start;
+                    Button {
+                        width: 150px;
+                        height: 48px;
+                        text: root.recording ? "■  Stop" : "●  Record";
+                        primary: true;
+                        enabled: root.recording || root.can-record;
+                        clicked => { keys.focus(); root.toggle-recording(); }
+                    }
+                    Text {
+                        text: root.clock;
+                        color: Palette.foreground;
+                        font-size: 34px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    LineEdit {
+                        placeholder-text: "What just happened? (optional)";
+                        enabled: root.recording;
+                        text <=> root.marker-text;
+                        accepted(text) => { root.mark(text); }
+                    }
+                    Button {
+                        text: "Add marker (Ctrl+M)";
+                        enabled: root.recording;
+                        clicked => { root.mark(root.marker-text); }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        overflow: elide;
+                        text: root.info;
+                        color: Palette.foreground;
+                        vertical-alignment: center;
+                    }
+                    Button {
+                        text: "Change folder…";
+                        enabled: !root.recording;
+                        clicked => { root.choose-folder(); }
+                    }
+                }
+            }
+
+            if root.tab == 1 && root.sessions.length == 0 && root.filter == 0: Text {
+                text: "Your recorded sessions will appear here.";
+                color: Palette.foreground;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+
+            if root.tab == 1 && (root.sessions.length > 0 || root.filter > 0): HorizontalLayout {
+                padding: 10px;
+                spacing: 10px;
+
+                VerticalLayout {
+                  width: 220px;
+                  spacing: 8px;
+                  if root.filters.length > 1: ComboBox {
+                    model: root.filters;
+                    current-index <=> root.filter;
+                    selected => { root.select-filter(self.current-index); keys.focus(); }
+                  }
+                  ScrollView {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        alignment: start;
+                        for session[i] in root.sessions: Rectangle {
+                            height: 50px;
+                            border-radius: 4px;
+                            background: i == root.current-session ? Palette.accent-background
+                                : hover.has-hover ? Palette.control-background : transparent;
+                            hover := TouchArea {
+                                clicked => { root.select-session(i); keys.focus(); }
+                            }
+                            VerticalLayout {
+                                padding: 7px;
+                                spacing: 2px;
+                                Text {
+                                    text: session.title;
+                                    overflow: elide;
+                                    font-weight: 600;
+                                    color: i == root.current-session ? Palette.accent-foreground : Palette.foreground;
+                                }
+                                Text {
+                                    text: session.details;
+                                    overflow: elide;
+                                    font-size: 11px;
+                                    color: i == root.current-session ? Palette.accent-foreground : Palette.foreground;
+                                }
+                            }
+                        }
+                    }
+                  }
+                }
+
+                if root.sessions.length == 0: Text {
+                    text: "No sessions in this campaign yet.";
+                    color: Palette.foreground;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                if root.sessions.length > 0: VerticalLayout {
+                    spacing: 8px;
+                    LineEdit {
+                        text <=> root.session-title;
+                        font-size: 18px;
+                        edited => { root.edited(root.session-title, root.notes); }
+                    }
+                    lanes := ScrollView {
+                        vertical-stretch: 3;
+                        min-height: 110px;
+                        content-width: self.visible-width;
+                        content-height: root.ruler + root.lane * max(1, root.tracks.length);
+                        HorizontalLayout {
+                            VerticalLayout {
+                                width: 220px;
+                                padding-top: root.ruler;
+                                alignment: start;
+                                for track[i] in root.tracks: HorizontalLayout {
+                                    height: root.lane;
+                                    padding-top: 8px;
+                                    padding-bottom: 8px;
+                                    padding-right: 10px;
+                                    spacing: 8px;
+                                    Rectangle { width: 4px; background: track.color; }
+                                    VerticalLayout {
+                                        spacing: 4px;
+                                        Text {
+                                            text: track.name;
+                                            color: Palette.foreground;
+                                            overflow: elide;
+                                        }
+                                        HorizontalLayout {
+                                            spacing: 6px;
+                                            Button {
+                                                text: "Mute";
+                                                checkable: true;
+                                                checked: track.muted;
+                                                clicked => { root.set-muted(i, self.checked); keys.focus(); }
+                                            }
+                                            Slider {
+                                                min-width: 40px;
+                                                maximum: 3;
+                                                value: track.volume;
+                                                changed(value) => { root.set-volume(i, value); }
+                                            }
+                                            Text {
+                                                width: 36px;
+                                                text: round(track.volume * 100) + "%";
+                                                color: Palette.foreground;
+                                                font-size: 11px;
+                                                vertical-alignment: center;
+                                                horizontal-alignment: right;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            waves-area := Rectangle {
+                                clip: true;
+                                background: Palette.alternate-background;
+                                init => { root.wave-width = self.width; root.wave-resized(); }
+                                changed width => { root.wave-width = self.width; root.wave-resized(); }
+                                for tick in root.ticks: Rectangle {
+                                    x: tick.fraction * parent.width;
+                                    width: 1px;
+                                    background: Palette.foreground.transparentize(80%);
+                                    Text {
+                                        x: 4px;
+                                        y: 5px;
+                                        text: tick.label;
+                                        font-size: 11px;
+                                        color: Palette.foreground;
+                                    }
+                                }
+                                for wave[i] in root.waves: Image {
+                                    x: 0;
+                                    y: root.ruler + i * root.lane;
+                                    width: parent.width;
+                                    height: root.lane;
+                                    source: wave;
+                                    image-fit: fill;
+                                }
+                                for marker in root.markers: Rectangle {
+                                    visible: marker.fraction >= 0 && marker.fraction <= 1;
+                                    x: marker.fraction * parent.width - 1px;
+                                    width: 2px;
+                                    background: #e0a100;
+                                }
+                                Rectangle {
+                                    visible: root.playhead >= 0 && root.playhead <= 1;
+                                    x: root.playhead * parent.width - 1px;
+                                    width: 2px;
+                                    background: #e5484d;
+                                }
+                                TouchArea {
+                                    clicked => { root.seek-view(self.mouse-x / self.width); keys.focus(); }
+                                    scroll-event(event) => {
+                                        if (event.delta-x != 0) {
+                                            root.pan(event.delta-x / 1px);
+                                        } else if (event.modifiers.shift) {
+                                            root.pan(event.delta-y / 1px);
+                                        } else {
+                                            root.zoom(self.mouse-x / self.width, event.delta-y / 1px);
+                                        }
+                                        accept
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if root.view-size < 0.999: Rectangle {
+                        height: 12px;
+                        border-radius: 6px;
+                        background: Palette.foreground.transparentize(90%);
+                        thumb := Rectangle {
+                            width: max(24px, parent.width * root.view-size);
+                            x: (parent.width - self.width) * root.view-start;
+                            border-radius: 6px;
+                            background: Palette.foreground.transparentize(60%);
+                        }
+                        drag := TouchArea {
+                            function update() {
+                                root.scroll-to(clamp((self.mouse-x - thumb.width / 2)
+                                    / max(1px, self.width - thumb.width), 0, 1));
+                            }
+                            clicked => { self.update(); }
+                            moved => { self.update(); }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Button {
+                            width: 90px;
+                            primary: true;
+                            text: root.playing ? "Pause" : "Play";
+                            clicked => { root.toggle-play(); keys.focus(); }
+                        }
+                        Button { text: "−10 s"; clicked => { root.skip(-10); keys.focus(); } }
+                        Button { text: "+10 s"; clicked => { root.skip(10); keys.focus(); } }
+                        ComboBox {
+                            width: 84px;
+                            model: ["0.75×", "1×", "1.25×", "1.5×", "2×"];
+                            current-index <=> root.speed;
+                            selected => { root.set-speed(self.current-index); keys.focus(); }
+                        }
+                        Text {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            text: root.time;
+                            color: Palette.foreground;
+                            overflow: elide;
+                            vertical-alignment: center;
+                        }
+                        Button { text: "Export…"; clicked => { root.export-mix(); } }
+                        Button { text: "Open folder"; clicked => { root.open-folder(); } }
+                        Button { text: "Trash…"; clicked => { root.move-to-trash(); } }
+                    }
+                    HorizontalLayout {
+                        vertical-stretch: 2;
+                        min-height: 110px;
+                        spacing: 10px;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            preferred-width: 0px;
+                            spacing: 6px;
+                            HorizontalLayout {
+                                Text {
+                                    text: "Markers";
+                                    color: Palette.foreground;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
+                                Button { text: "Add here (Ctrl+M)"; clicked => { root.add-marker(); keys.focus(); } }
+                            }
+                            ScrollView {
+                                vertical-stretch: 1;
+                                VerticalLayout {
+                                    alignment: start;
+                                    spacing: 4px;
+                                    for marker[i] in root.markers: HorizontalLayout {
+                                        spacing: 4px;
+                                        padding-right: 14px;
+                                        Button {
+                                            width: 84px;
+                                            text: marker.time;
+                                            clicked => { root.jump-marker(i); keys.focus(); }
+                                        }
+                                        LineEdit {
+                                            min-width: 40px;
+                                            placeholder-text: "Marker";
+                                            text: marker.text;
+                                            edited(text) => { root.rename-marker(i, text); }
+                                            accepted => { keys.focus(); }
+                                        }
+                                        Button {
+                                            text: "Remove";
+                                            clicked => { root.remove-marker(i); keys.focus(); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        TextEdit {
+                            horizontal-stretch: 1;
+                            preferred-width: 0px;
+                            text <=> root.notes;
+                            placeholder-text: "Notes for this session";
+                            wrap: word-wrap;
+                            edited => { root.edited(root.session-title, root.notes); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if root.asking: Rectangle {
+        background: #00000080;
+        TouchArea { }
+        Rectangle {
+            width: min(460px, parent.width - 40px);
+            height: content.preferred-height;
+            background: Palette.background;
+            border-color: Palette.border;
+            border-width: 1px;
+            border-radius: 8px;
+            content := VerticalLayout {
+                padding: 20px;
+                spacing: 12px;
+                Text {
+                    text: root.dialog-title;
+                    color: Palette.foreground;
+                    font-size: 17px;
+                    font-weight: 700;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: root.dialog-text;
+                    color: Palette.foreground;
+                    wrap: word-wrap;
+                }
+                if root.dialog-input: FocusScope {
+                    key-pressed(event) => {
+                        if (event.text == Key.Escape) { root.dialog-closed(false); return accept; }
+                        reject
+                    }
+                    LineEdit {
+                        width: 100%;
+                        placeholder-text: "Campaign name";
+                        text <=> root.dialog-value;
+                        init => { self.focus(); }
+                        accepted => { root.dialog-closed(true); }
+                    }
+                }
+                if root.dialog-progress >= 0: Rectangle {
+                    height: 8px;
+                    border-radius: 4px;
+                    background: Palette.foreground.transparentize(85%);
+                    Rectangle {
+                        x: 0;
+                        width: parent.width * root.dialog-progress;
+                        border-radius: 4px;
+                        background: Palette.accent-background;
+                    }
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+                    if root.dialog-action != "": Button {
+                        text: root.dialog-action;
+                        primary: true;
+                        clicked => { root.dialog-closed(true); }
+                    }
+                    Button {
+                        text: root.dialog-action != "" || root.dialog-progress >= 0 ? "Cancel" : "OK";
+                        clicked => { root.dialog-closed(false); }
+                    }
+                }
+            }
+        }
+    }
+}

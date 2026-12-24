@@ -1,0 +1,234 @@
+//! Sessions on disk: a folder with session.json, FLAC tracks and waveform data.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use serde::{Deserialize, Serialize};
+
+use crate::capture::Capture;
+use crate::flac::BLOCKS_PER_SEC;
+use crate::pipewire::Source;
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Track {
+    pub name: String,
+    pub file: String,
+    #[serde(default = "full_volume")]
+    pub volume: f32,
+    #[serde(default)]
+    pub muted: bool,
+}
+
+fn full_volume() -> f32 {
+    1.0
+}
+
+impl Track {
+    pub fn gain(&self) -> f32 {
+        if self.muted { 0.0 } else { self.volume }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Marker {
+    pub time: f64,
+    #[serde(default)]
+    pub text: String,
+}
+
+/// The campaign a session belongs to, and which session of it this is.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Campaign {
+    pub name: String,
+    pub number: u32,
+}
+
+impl Campaign {
+    pub fn default_title(&self) -> String {
+        format!("{} #{} - {}", self.name, self.number, local_time("%Y-%m-%d"))
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Session {
+    #[serde(skip)]
+    pub folder: PathBuf,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub campaign: Option<Campaign>,
+    #[serde(default)]
+    pub created: String,
+    /// Missing while recording, and after a crash.
+    pub duration: Option<f64>,
+    #[serde(default)]
+    pub notes: String,
+    #[serde(default)]
+    pub tracks: Vec<Track>,
+    #[serde(default)]
+    pub markers: Vec<Marker>,
+}
+
+impl Session {
+    pub fn create(library: &Path, title: &str, campaign: Option<Campaign>) -> io::Result<Self> {
+        fs::create_dir_all(library)?;
+        let stamp = local_time("%Y-%m-%d %H-%M-%S");
+        let mut folder = library.join(&stamp);
+        let mut attempt = 1;
+        while let Err(error) = fs::create_dir(&folder) {
+            if error.kind() != io::ErrorKind::AlreadyExists {
+                return Err(error);
+            }
+            attempt += 1;
+            folder = library.join(format!("{stamp} ({attempt})"));
+        }
+        let title = match &campaign {
+            _ if !title.is_empty() => title.into(),
+            Some(campaign) => campaign.default_title(),
+            None => local_time("Session %d %b %Y"),
+        };
+        let session = Self { folder, title, campaign, created: local_time("%Y-%m-%dT%H:%M:%S"),
+            duration: None, notes: String::new(), tracks: Vec::new(), markers: Vec::new() };
+        session.save()?;
+        Ok(session)
+    }
+
+    pub fn load(folder: &Path) -> io::Result<Self> {
+        let mut session: Self = serde_json::from_slice(&fs::read(folder.join("session.json"))?)?;
+        session.folder = folder.into();
+        if session.title.is_empty() {
+            session.title = folder.file_name().unwrap_or_default().to_string_lossy().into();
+        }
+        if session.duration.is_none() { // the app was killed: measure what was saved
+            let blocks = session.tracks.iter()
+                .filter_map(|t| fs::metadata(session.peaks_path(t)).ok())
+                .map(|m| m.len() / 2).max().unwrap_or(0);
+            session.duration = Some(blocks as f64 / BLOCKS_PER_SEC as f64);
+        }
+        Ok(session)
+    }
+
+    pub fn list(library: &Path) -> Vec<Self> {
+        let mut sessions: Vec<_> = fs::read_dir(library).into_iter().flatten().flatten()
+            .filter_map(|entry| Self::load(&entry.path()).ok()).collect();
+        sessions.sort_by(|a, b| b.created.cmp(&a.created));
+        sessions
+    }
+
+    pub fn save(&self) -> io::Result<()> {
+        let temporary = self.folder.join("session.json.tmp");
+        fs::write(&temporary, serde_json::to_vec_pretty(self)?)?;
+        fs::rename(temporary, self.folder.join("session.json"))
+    }
+
+    pub fn length(&self) -> f64 {
+        self.duration.unwrap_or(0.0)
+    }
+
+    pub fn audio_path(&self, track: &Track) -> PathBuf {
+        self.folder.join(&track.file)
+    }
+
+    fn peaks_path(&self, track: &Track) -> PathBuf {
+        self.audio_path(track).with_extension("peaks")
+    }
+
+    /// Waveform peaks as half-precision floats.
+    pub fn peaks(&self, track: &Track) -> Vec<u16> {
+        let bytes = fs::read(self.peaks_path(track)).unwrap_or_default();
+        bytes.as_chunks::<2>().0.iter().map(|b| u16::from_le_bytes(*b)).collect()
+    }
+
+    /// Add a marker and return its position in the list.
+    pub fn add_marker(&mut self, time: f64, text: &str) -> usize {
+        let time = (time * 100.0).round() / 100.0;
+        let index = self.markers.partition_point(|m| m.time <= time);
+        self.markers.insert(index, Marker { time, text: text.into() });
+        index
+    }
+
+    fn add_track(&mut self, source: &Source) -> Track {
+        let file = format!("{:02}-{}.flac", self.tracks.len() + 1, slug(&source.name));
+        let track = Track { name: source.name.clone(), file, volume: 1.0, muted: false };
+        self.tracks.push(track.clone());
+        track
+    }
+}
+
+/// A name that is safe in a file name.
+pub fn slug(name: &str) -> String {
+    let mut slug = String::new();
+    for c in name.to_lowercase().chars() {
+        if c.is_ascii_alphanumeric() {
+            slug.push(c);
+        } else if !slug.is_empty() && !slug.ends_with('-') {
+            slug.push('-');
+        }
+    }
+    slug.truncate(40);
+    let slug = slug.trim_end_matches('-');
+    if slug.is_empty() { "track".into() } else { slug.into() }
+}
+
+/// A session in progress. Sources can be added while it runs.
+pub struct Recording {
+    pub session: Session,
+    pub started: Instant,
+}
+
+impl Recording {
+    pub fn start(library: &Path, title: &str, campaign: Option<Campaign>) -> io::Result<Self> {
+        let session = Session::create(library, title, campaign)?;
+        Ok(Self { session, started: Instant::now() })
+    }
+
+    pub fn elapsed(&self) -> f64 {
+        self.started.elapsed().as_secs_f64()
+    }
+
+    pub fn add(&mut self, capture: &Capture) -> io::Result<()> {
+        let track = self.session.add_track(&capture.source);
+        let (audio, peaks) = (self.session.audio_path(&track), self.session.peaks_path(&track));
+        capture.start_writing(&audio, &peaks, self.started)?;
+        self.session.save()
+    }
+
+    /// Stop all tracks. Returns the session and any problems.
+    pub fn stop<'a>(mut self, captures: impl Iterator<Item = &'a Capture>) -> (Session, Vec<String>) {
+        let duration = self.elapsed();
+        let mut errors: Vec<_> = captures
+            .map(|c| (c, c.stop_writing(duration)))
+            .filter(|(_, error)| !error.is_empty())
+            .map(|(c, error)| format!("{}: {error}", c.source.name))
+            .collect();
+        errors.extend(self.close(duration));
+        (self.session, errors)
+    }
+
+    /// Mark the session as complete, after its tracks are. Returns any problem.
+    pub fn close(&mut self, duration: f64) -> Option<String> {
+        self.session.duration = Some(duration);
+        self.session.save().err().map(|error| format!("Saving the session failed: {error}"))
+    }
+}
+
+pub fn format_time(seconds: f64) -> String {
+    let s = seconds.max(0.0) as u64;
+    format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+}
+
+fn local_time(format: &str) -> String {
+    let format = std::ffi::CString::new(format).unwrap();
+    let mut buffer = [0u8; 64];
+    // SAFETY: all pointers are valid for the calls, and strftime is given the
+    // buffer's true size.
+    let length = unsafe {
+        let now = libc::time(std::ptr::null_mut());
+        let mut parts = std::mem::zeroed();
+        libc::localtime_r(&now, &mut parts);
+        libc::strftime(buffer.as_mut_ptr().cast(), buffer.len(), format.as_ptr(), &parts)
+    };
+    String::from_utf8_lossy(&buffer[..length]).into()
+}

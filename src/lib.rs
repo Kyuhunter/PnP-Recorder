@@ -1,0 +1,11 @@
+//! PnP Recorder: records Discord and microphones as separate, aligned tracks.
+
+pub mod app;
+pub mod bot;
+pub mod capture;
+pub mod flac;
+pub mod pipewire;
+pub mod player;
+pub mod session;
+pub mod settings;
+pub mod waveform;

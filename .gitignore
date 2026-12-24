@@ -1,0 +1,24 @@
+# Build output
+/target/
+
+# Recordings and their data
+*.flac
+*.peaks
+*.wav
+*.mp3
+*.opus
+session.json
+report.json
+
+# Secrets
+.env
+*.token
+
+# Editors, systems and caches
+.idea/
+.vscode/
+*.swp
+*~
+.DS_Store
+__pycache__/
+*.pyc

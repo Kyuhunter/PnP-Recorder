@@ -1,0 +1,138 @@
+//! Runs the bot for the recorder, which gives orders and gets reports.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::mpsc::{Receiver, TryRecvError};
+use std::time::{Duration, Instant};
+
+use pnp_recorder::bot::{Order, Report, VoiceChannel};
+
+use crate::record::{Players, nicknames, person_name};
+use crate::{Bot, BotEvent};
+
+struct Call {
+    players: Players,
+    folder: PathBuf,
+    guild: u64,
+    /// The bot's nickname from before, once it has been changed.
+    nickname: Option<Option<String>>,
+}
+
+fn channels(bot: &Bot) -> Vec<VoiceChannel> {
+    let mut channels: Vec<_> = bot.channels.iter().map(|(id, channel)| {
+        let guild = bot.guilds.get(&channel.guild).filter(|_| bot.guilds.len() > 1);
+        let name = guild.map_or(channel.name.clone(), |guild| format!("{guild} / {}", channel.name));
+        VoiceChannel { id: *id, name, people: bot.people_in(*id).count() }
+    }).collect();
+    channels.sort_by(|a, b| a.name.cmp(&b.name));
+    channels
+}
+
+/// Runs until `stop` is set or no more orders can come. `own` is whose voice the
+/// recorder already gets from the microphone.
+pub fn run(bot: &mut Bot, own: Option<u64>, rename: &dyn Fn(u64, Option<String>), orders: &Receiver<Order>,
+    report: &dyn Fn(Report), stop: &AtomicBool) -> Result<(), String> {
+    let mut known = None;
+    let mut call: Option<Call> = None;
+    let mut fatal = None;
+    let (mut next_check, mut next_levels) = (Instant::now(), Instant::now());
+
+    let finish = |bot: &mut Bot, call: Option<Call>, duration: Option<f64>| {
+        bot.leave();
+        let Some(call) = call else { return report(Report::Finished { errors: Vec::new() }) };
+        let duration = duration.unwrap_or(call.players.started.elapsed().as_secs_f64());
+        let errors = call.players.finish(duration, &call.folder);
+        if let Some(nickname) = call.nickname {
+            rename(call.guild, nickname);
+        }
+        report(Report::Finished { errors });
+    };
+
+    loop {
+        let order = orders.try_recv();
+        if stop.load(Relaxed) || matches!(order, Err(TryRecvError::Disconnected)) {
+            if call.is_some() {
+                finish(bot, call, None);
+            }
+            return Ok(());
+        }
+        match order {
+            Ok(Order::Record { channel, folder, elapsed }) => {
+                let now = Instant::now();
+                let started = now.checked_sub(Duration::from_secs_f64(elapsed.max(0.0))).unwrap_or(now);
+                let guild = bot.channels.get(&channel).map_or(0, |c| c.guild);
+                call = Some(Call { players: Players::new(&folder, started), folder, guild, nickname: None });
+                if let Err(text) = bot.join(channel) {
+                    report(Report::Lost { text });
+                }
+            }
+            Ok(Order::Stop { duration }) => {
+                finish(bot, call.take(), Some(duration));
+                if let Some(error) = fatal {
+                    return Err(error);
+                }
+            }
+            Err(_) => {}
+        }
+
+        let now = Instant::now();
+        if now >= next_check {
+            next_check = now + Duration::from_millis(500);
+            let current = channels(bot);
+            if known.as_ref() != Some(&current) {
+                report(Report::Channels { channels: current.clone() });
+                known = Some(current);
+            }
+            for text in call.iter_mut().flat_map(|call| call.players.new_problems()) {
+                report(Report::Problem { text });
+            }
+        }
+        if now >= next_levels && let Some(call) = &mut call {
+            next_levels = now + Duration::from_millis(100);
+            report(Report::Levels { levels: call.players.take_levels() });
+        }
+
+        let event = bot.next(Duration::from_millis(if call.is_some() { 20 } else { 100 }));
+        let (Some(event), Some(call)) = (event, &mut call) else {
+            continue;
+        };
+        match event {
+            BotEvent::Audio(user, packet) => match call.players.audio(bot, user, &packet) {
+                Ok(Some((name, file))) => {
+                    let own = own == Some(user);
+                    report(Report::Track { name, file, own });
+                }
+                Ok(None) => {}
+                Err(text) => {
+                    bot.leave();
+                    report(Report::Lost { text });
+                }
+            },
+            BotEvent::Joined(user) | BotEvent::Left(user) => {
+                let what = if matches!(event, BotEvent::Joined(_)) { "joined" } else { "left" };
+                let text = format!("{} {what}", person_name(bot, user));
+                call.players.log(&text);
+                report(Report::Marker { time: call.players.started.elapsed().as_secs_f64(), text });
+            }
+            BotEvent::Log(text) => { call.players.log(&text); }
+            BotEvent::Connected => {
+                call.players.log("connected");
+                if call.nickname.is_none() {
+                    let (before, recording) = nicknames(bot);
+                    rename(call.guild, Some(recording));
+                    call.nickname = Some(before);
+                }
+                report(Report::Connected);
+            }
+            BotEvent::Ended(text) | BotEvent::Fatal(text) if fatal.is_some() => { call.players.log(&text); }
+            BotEvent::Ended(ref text) | BotEvent::Fatal(ref text) => {
+                call.players.log(text);
+                if matches!(event, BotEvent::Fatal(_)) {
+                    fatal = Some(text.clone());
+                }
+                bot.leave();
+                report(Report::Lost { text: text.clone() });
+            }
+        }
+    }
+}

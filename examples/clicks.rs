@@ -1,0 +1,144 @@
+//! Drives the real window with simulated clicks and keys. Run through tests/clicks.sh.
+
+use std::time::Duration;
+
+use pnp_recorder::app::{App, start_ticking};
+use pnp_recorder::pipewire::{Running, command};
+use slint::platform::{Key, PointerEventButton, WindowEvent};
+use slint::{ComponentHandle, Model, LogicalPosition, SharedString};
+
+fn main() {
+    let (window, app) = App::start().unwrap();
+    let _ticking = start_ticking(&app, |_| {});
+    let shots = std::env::var("E2E_SHOTS").unwrap();
+    let weak = window.as_weak();
+    let send = move |event| weak.unwrap().window().dispatch_event(event);
+    let click = {
+        let send = send.clone();
+        move |x, y| {
+            let (position, button) = (LogicalPosition::new(x, y), PointerEventButton::Left);
+            send(WindowEvent::PointerMoved { position });
+            send(WindowEvent::PointerPressed { position, button });
+            send(WindowEvent::PointerReleased { position, button });
+        }
+    };
+    let press = {
+        let send = send.clone();
+        move |text: SharedString| {
+            send(WindowEvent::KeyPressed { text: text.clone() });
+            send(WindowEvent::KeyReleased { text });
+        }
+    };
+    let weak = window.as_weak();
+    let shot = move |name: &str| {
+        let image = weak.unwrap().window().take_snapshot().unwrap();
+        let mut data = format!("P6 {} {} 255\n", image.width(), image.height()).into_bytes();
+        data.extend(image.as_slice().iter().flat_map(|p| [p.r, p.g, p.b]));
+        std::fs::write(format!("{shots}/{name}.ppm"), data).unwrap();
+    };
+    let start_app = |name: &str| {
+        Running(command("/usr/bin/pw-play").args(["--target", "0", "-P",
+            &format!(r#"{{"application.name": "{name}", "application.process.binary": "{name}", "node.name": "{name}"}}"#)])
+            .arg(std::env::var("E2E_TONE").unwrap()).spawn().unwrap())
+    };
+    let mut players = vec![start_app("aa-first"), start_app("zz-last")];
+    let weak = window.as_weak();
+    let mut step = 0;
+    let driver = slint::Timer::default();
+    driver.start(slint::TimerMode::Repeated, Duration::from_millis(900), move || {
+        let ui = weak.unwrap();
+        step += 1;
+        match step {
+            1 => { // rows: the bot at y=194, Discord at 262, aa-first at 296, zz-last at 330
+                assert_eq!(app.borrow().selected(), ["Discord"]);
+                click(39.0, 330.0);
+                assert_eq!(app.borrow().selected(), ["Discord", "zz-last"]);
+                click(39.0, 262.0);
+                assert_eq!(app.borrow().selected(), ["zz-last"]);
+                assert!(!ui.get_bot_on());
+                click(39.0, 194.0);
+                assert!(ui.get_bot_on());
+                ui.invoke_new_campaign();
+                shot("naming"); // also creates the text field, which takes the focus
+                "Curse  of Strahd ".chars().for_each(|c| press(c.into()));
+                press(Key::Return.into());
+                assert!(ui.get_dialog_title().is_empty());
+                assert!(ui.get_default_title().starts_with("Curse of Strahd #1 - 20"));
+                ui.set_session_number(7); // as if joining a running campaign
+                ui.invoke_number_edited();
+                shot("ticked");
+            }
+            2 => drop(players.remove(0)), // moves the ticked row up
+            3 => {
+                let image = ui.window().take_snapshot().unwrap();
+                let pixel = |x: u32, y: u32| image.as_slice()[(y * image.width() + x) as usize];
+                assert_eq!(pixel(33, 256), pixel(33, 364), "Discord should look unticked");
+                assert_ne!(pixel(33, 290), pixel(33, 364), "zz-last should look ticked");
+                shot("shifted");
+                assert_eq!((ui.get_bot_channels().row_count(), ui.get_bot_channel()), (2, 1)); // the busier one
+                click(95.0, 580.0);
+            }
+            4 => {
+                assert!(app.borrow().is_recording());
+                assert_eq!((ui.get_players().row_count(), ui.get_bot_status().as_str()), (2, "in the call"));
+                assert!(ui.get_bot_locked() && ui.get_players().row_data(0).unwrap().level > 0.1);
+                shot("players");
+                click(400.0, 630.0); // the marker field
+                "hi m".chars().for_each(|c| press(c.into()));
+                press(Key::Return.into());
+            }
+            5 => send(WindowEvent::CloseRequested),
+            6 => {
+                shot("closing");
+                assert_eq!(ui.get_dialog_title(), "Still recording");
+                press(Key::Escape.into());
+                assert!(app.borrow().is_recording() && ui.get_dialog_title().is_empty());
+                click(95.0, 580.0); // stop
+                assert!(!app.borrow().is_recording());
+                assert_eq!(ui.get_tab(), 1);
+                assert!(ui.get_bot_on() && !ui.get_bot_locked() && ui.get_players().row_count() == 0);
+            }
+            7 => press(' '.into()),
+            8 => {
+                assert!(ui.get_playing());
+                click(282.0, 423.0);
+                assert!(!ui.get_playing());
+                let before = app.borrow_mut().position();
+                click(1000.0, 150.0); // on the waveform
+                assert!(app.borrow_mut().position() > before);
+                shot("reviewed");
+                app.borrow_mut().add_campaign("Empty");
+                assert!(ui.get_default_title().starts_with("Empty #1 - ") && ui.get_campaign_unused());
+                ui.invoke_select_filter(2);
+                assert_eq!(ui.get_sessions().row_count(), 0);
+                shot("empty");
+                ui.invoke_remove_campaign(); // also ends the filter
+                assert_eq!((ui.get_sessions().row_count(), ui.get_filters().row_count()), (1, 2));
+                ui.invoke_select_filter(1);
+                assert_eq!(ui.get_sessions().row_count(), 1);
+                app.borrow_mut().add_campaign("curse of strahd"); // selects the existing one
+                assert_eq!(ui.get_campaigns().row_count(), 2);
+                assert!(ui.get_default_title().starts_with("Curse of Strahd #8 - "));
+                ui.invoke_remove_campaign(); // refused, it has a session
+                assert_eq!(ui.get_campaign(), 1);
+                click(40.0, 20.0); // back to Record
+            }
+            9 => click(95.0, 580.0),
+            10 => {
+                assert_eq!(ui.get_dialog_title(), "The Discord bot stopped recording"); // it crashed
+                assert!(app.borrow().is_recording() && !ui.get_bot_on());
+                shot("crashed");
+                press(Key::Return.into());
+                send(WindowEvent::CloseRequested);
+            }
+            11 => {
+                println!("quitting while recording");
+                players.clear();
+                press(Key::Return.into());
+            }
+            _ => panic!("the app did not quit"),
+        }
+    });
+    window.show().unwrap();
+    slint::run_event_loop_until_quit().unwrap();
+}
