@@ -82,6 +82,8 @@ Under **Discord** on the Record tab, choose **Each player on their own track** a
 the voice channel. When you press Record, the bot joins the call, which takes a few seconds.
 It has `[REC]` in its name while it records.
 
+- Each campaign remembers its voice channel. If that channel is gone, you are asked to
+  choose one.
 - Each player's track starts when they first speak. Rejoining continues it.
 - If the bot fails during a session, you get a warning and can switch to **Everyone on
   one track** for the rest of the call.

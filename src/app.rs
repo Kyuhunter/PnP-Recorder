@@ -52,6 +52,8 @@ struct BotState {
     link: Option<Link>,
     status: String,
     channels: Vec<VoiceChannel>,
+    /// Whether it has told its channels.
+    listed: bool,
     /// Whether it was told to take part in the current recording.
     asked: bool,
     /// Whether it failed during the current recording.
@@ -348,7 +350,7 @@ impl App {
             match Link::start() {
                 Ok(link) => {
                     (self.bot.link, self.bot.status) = (Some(link), "connecting…".into());
-                    self.bot.failed = false;
+                    (self.bot.failed, self.bot.listed) = (false, false);
                     self.set_capturing(DISCORD_KEY, false);
                 }
                 Err(error) => self.bot.status = format!("can't start the bot: {error}"),
@@ -441,19 +443,32 @@ impl App {
     }
 
     pub fn select_bot_channel(&mut self, index: i32) {
-        self.settings.bot_channel = usize::try_from(index).ok()
-            .and_then(|index| self.bot.channels.get(index)).map(|channel| channel.id);
+        if let Some(channel) = usize::try_from(index).ok().and_then(|index| self.bot.channels.get(index)) {
+            self.remember_channel(channel.id);
+            self.show_bot_channels();
+            self.show_bot();
+        }
+    }
+
+    fn remember_channel(&mut self, id: u64) {
+        self.settings.bot_channel = Some(id);
+        if let Some(name) = self.settings.campaign.clone() {
+            self.settings.campaign_channels.insert(name, id);
+        }
         self.save_settings();
     }
 
-    /// The remembered channel, or else the one with the most people.
+    /// The campaign's channel. A campaign without one starts with the last one used.
     fn bot_channel(&self) -> Option<usize> {
-        let channels = &self.bot.channels;
-        channels.iter().position(|c| Some(c.id) == self.settings.bot_channel)
-            .or_else(|| (0..channels.len()).rev().max_by_key(|i| channels[*i].people))
+        let own = self.settings.campaign.as_ref().and_then(|name| self.settings.campaign_channels.get(name));
+        bot::pick_channel(&self.bot.channels, own.copied().or(self.settings.bot_channel))
     }
 
-    fn show_bot_channels(&self) {
+    fn show_bot_channels(&mut self) {
+        if self.bot.link.is_some() && self.bot.listed && self.recording.is_none() {
+            self.bot.status = if self.bot.channels.is_empty() { "no voice channels found" }
+                else if self.bot_channel().is_none() { "choose a voice channel" } else { "" }.into();
+        }
         let window = self.window();
         let names: Vec<SharedString> = self.bot.channels.iter().map(|channel| match channel.people {
             0 => channel.name.as_str().into(),
@@ -494,13 +509,16 @@ impl App {
         while let Some(report) = self.bot.link.as_ref().and_then(|link| link.next(Duration::ZERO)) {
             self.bot_report(report);
         }
-        if let (Some(recording), Some(channel), false) = (&self.recording, self.bot_channel(), self.bot.asked)
+        let waiting = !self.bot.asked && !self.bot.failed;
+        if let (Some(recording), Some(channel), true) = (&self.recording, self.bot_channel(), waiting)
             && let Some(link) = &mut self.bot.link {
+            let id = self.bot.channels[channel].id;
             self.bot.asked = true;
             self.bot.status = "joining the call…".into();
-            link.send(&Order::Record { channel: self.bot.channels[channel].id,
+            link.send(&Order::Record { channel: id,
                 folder: recording.session.folder.clone(), started: clock() - recording.elapsed(),
                 key: if recording.encrypted { vault::writing_recovery() } else { None } });
+            self.remember_channel(id);
         }
         self.show_bot();
     }
@@ -510,11 +528,11 @@ impl App {
         match report {
             Report::Channels { channels } => {
                 self.bot.chosen = false;
-                if !self.bot.asked {
-                    self.bot.status = if channels.is_empty() { "no voice channels found" } else { "" }.into();
-                }
-                self.bot.channels = channels;
+                (self.bot.channels, self.bot.listed) = (channels, true);
                 self.show_bot_channels();
+                if self.recording.is_some() && !self.bot.asked && self.bot_channel().is_none() {
+                    self.bot_failed("The voice channel is not available.");
+                }
             }
             Report::Connected => self.bot.status = "in the call".into(),
             Report::Track { user, name, file, own } => {
@@ -638,6 +656,8 @@ impl App {
         window.set_session_number(latest.map_or(1, |number| *number as i32 + 1));
         window.set_campaign_unused(latest == Some(&0));
         self.show_default_title();
+        self.show_bot_channels();
+        self.show_bot();
     }
 
     pub fn show_default_title(&self) {
@@ -680,6 +700,7 @@ impl App {
     pub fn remove_campaign(&mut self) {
         if let Some(name) = self.settings.campaign.take_if(|name| self.campaigns.get(name) == Some(&0)) {
             self.settings.campaigns.retain(|c| *c != name);
+            self.settings.campaign_channels.remove(&name);
             self.save_settings();
             self.reload(None);
         }
@@ -692,6 +713,10 @@ impl App {
     }
 
     fn start_recording(&mut self) {
+        if self.bot_active() && self.bot.listed && self.bot_channel().is_none() {
+            return self.message("Which voice channel?", "The channel that was used before is not available. \
+                Choose one under Discord, or record Discord differently.");
+        }
         let title = self.window().get_new_title();
         let encryption = self.settings.encryption.clone();
         if encryption.on && !vault::is_ready(&encryption.key) {
@@ -738,6 +763,7 @@ impl App {
         if self.bot.link.is_some() {
             self.bot.status.clear();
         }
+        self.show_bot_channels();
         self.show_bot();
         errors.retain(|error| !self.reported.contains(error));
         if !errors.is_empty() {

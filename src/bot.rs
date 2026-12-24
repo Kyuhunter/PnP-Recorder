@@ -76,6 +76,15 @@ pub struct Setup {
     pub error: String,
 }
 
+/// Which channel to join: the wanted one or none, because the others could be
+/// strangers' calls. Only if none was ever chosen, suggest the one with the most people.
+pub fn pick_channel(channels: &[VoiceChannel], wanted: Option<u64>) -> Option<usize> {
+    match wanted {
+        Some(id) => channels.iter().position(|channel| channel.id == id),
+        None => (0..channels.len()).rev().max_by_key(|i| channels[*i].people),
+    }
+}
+
 const PREFIX: &str = "bot-";
 
 /// A free file name for a player's track. It can't clash with the recorder's own.

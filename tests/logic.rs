@@ -173,3 +173,14 @@ fn only_audio_that_is_due_is_deleted() {
     assert!(is_gone(&session) && audio(&session).is_empty());
     fs::remove_dir_all(library).unwrap();
 }
+
+#[test]
+fn the_bot_never_joins_a_strangers_call() {
+    use pnp_recorder::bot::{VoiceChannel, pick_channel};
+    let channel = |id, people| VoiceChannel { id, name: format!("{id}"), people };
+    let channels = [channel(1, 0), channel(2, 3), channel(3, 3)];
+    assert_eq!(pick_channel(&channels, Some(1)), Some(0));
+    assert_eq!(pick_channel(&channels, Some(9)), None); // gone, so don't guess
+    assert_eq!(pick_channel(&channels, None), Some(1));
+    assert_eq!(pick_channel(&[], None), None);
+}

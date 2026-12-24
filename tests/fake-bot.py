@@ -20,6 +20,11 @@ if not os.path.exists(saved):
     report("failed", text="not set up yet", setup=True)
     sys.exit()
 report("channels", channels=[{"id": 5, "name": "Quiet", "people": 0}, {"id": 2**60 + 1, "name": "Tavern", "people": 2}])
+def hide(): # one of the channels goes away when the test says so
+    while not os.path.exists(os.environ["E2E_SHOTS"] + "/hide-quiet"):
+        time.sleep(0.05)
+    report("channels", channels=[{"id": 2**60 + 1, "name": "Tavern", "people": 2}])
+threading.Thread(target=hide, daemon=True).start()
 recordings = 0
 for line in sys.stdin:
     order = json.loads(line)

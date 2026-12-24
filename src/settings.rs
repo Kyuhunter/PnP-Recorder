@@ -1,5 +1,6 @@
 //! What the app remembers between runs.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -19,10 +20,13 @@ pub struct Settings {
     pub campaigns: Vec<String>,
     /// The campaign new sessions go to.
     pub campaign: Option<String>,
-    /// Whether the Discord bot records too, and the voice channel it joins.
+    /// Whether the Discord bot records too.
     #[serde(default)]
     pub bot: bool,
+    /// The voice channel it joined last, and the one of each campaign.
     pub bot_channel: Option<u64>,
+    #[serde(default)]
+    pub campaign_channels: BTreeMap<String, u64>,
     #[serde(default)]
     pub transcribe: Choices,
     #[serde(default)]

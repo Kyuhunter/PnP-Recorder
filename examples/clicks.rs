@@ -157,6 +157,9 @@ fn main() {
                 shot("reviewed");
                 app.borrow_mut().add_campaign("Empty");
                 assert!(ui.get_default_title().starts_with("Empty #1 - ") && ui.get_campaign_unused());
+                assert_eq!(ui.get_bot_channel(), 1); // the last one
+                ui.invoke_select_bot_channel(0);
+                assert_eq!(ui.get_bot_channel(), 0);
                 ui.invoke_select_filter(2);
                 assert_eq!(ui.get_sessions().row_count(), 0);
                 shot("empty");
@@ -166,6 +169,8 @@ fn main() {
                 assert_eq!(ui.get_sessions().row_count(), 1);
                 app.borrow_mut().add_campaign("curse of strahd"); // selects the existing one
                 assert_eq!(ui.get_campaigns().row_count(), 2);
+                assert_eq!(ui.get_bot_channel(), 1); // has its own, from when it was recorded
+                std::fs::write(std::env::var("E2E_SHOTS").unwrap() + "/hide-quiet", "").unwrap();
                 assert!(ui.get_default_title().starts_with("Curse of Strahd #8 - "));
                 ui.invoke_remove_campaign(); // refused, it has a session
                 assert_eq!(ui.get_campaign(), 1);
@@ -190,6 +195,16 @@ fn main() {
                 assert!(!ui.get_transcribe_asking() && ui.get_service_key().is_empty() && ui.get_panel() == 1);
             }
             9 => {
+                app.borrow_mut().select_campaign(0); // last used with the channel that is gone now
+                assert_eq!((ui.get_bot_channel(), ui.get_bot_status().as_str()), (-1, "choose a voice channel"));
+                ui.set_tab(0);
+                shot("no-channel");
+                ui.invoke_toggle_recording();
+                assert!(!app.borrow().is_recording() && ui.get_dialog_title() == "Which voice channel?");
+                press(Key::Return.into());
+                app.borrow_mut().select_campaign(1);
+                assert_eq!((ui.get_bot_channel(), ui.get_bot_status().as_str()), (0, ""));
+                ui.set_tab(1);
                 assert_eq!(ui.get_transcribing(), "Transcribing – 50 %");
                 shot("transcribing");
                 send(WindowEvent::CloseRequested);
