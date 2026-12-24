@@ -158,9 +158,24 @@ fn main() {
                 click(900.0, 560.0); // a line
                 assert!(ui.get_current_line() >= 0 && app.borrow_mut().position() > 0.0);
                 shot("transcript");
+                click(330.0, 206.0); // the name of Ben's track
+                press(Key::End.into());
+                (0..3).for_each(|_| press(Key::Backspace.into()));
+                "Thorin".chars().for_each(|c| press(c.into()));
+                press(Key::Return.into());
+                assert_eq!(ui.get_transcript().row_data(0).unwrap().speaker, "Ben"); // saved a little later
                 click(40.0, 20.0); // back to Record
             }
-            11 => click(95.0, 580.0),
+            11 => {
+                click(118.0, 20.0);
+                shot("renamed");
+                assert_eq!(ui.get_tracks().row_data(1).unwrap().name, "Thorin");
+                assert_eq!(ui.get_transcript().row_data(0).unwrap().speaker, "Thorin");
+                assert_eq!(ui.get_transcript().row_data(1).unwrap().speaker, "Ana");
+                assert_eq!(ui.get_markers().row_data(0).unwrap().text, "Thorin joined");
+                click(40.0, 20.0);
+                click(95.0, 580.0);
+            }
             12 => {
                 assert_eq!(ui.get_dialog_title(), "The Discord bot stopped recording"); // it crashed
                 assert!(app.borrow().is_recording() && ui.get_discord_mode() == 0);

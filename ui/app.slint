@@ -14,7 +14,7 @@ export struct SourceItem {
 }
 
 export struct SessionItem { title: string, details: string }
-export struct TrackItem { name: string, color: color, volume: float, muted: bool }
+export struct TrackItem { name: string, default-name: string, color: color, volume: float, muted: bool }
 export struct MarkerItem { time: string, text: string, fraction: float }
 export struct Tick { fraction: float, label: string }
 
@@ -31,6 +31,47 @@ component Meter inherits Rectangle {
         width: max(10px, root.width * root.level);
         border-radius: 5px;
         background: root.clipping ? #e5484d : #2f9e78;
+    }
+}
+
+// A name that can be changed in place. When empty, it shows the default.
+component NameField inherits Rectangle {
+    in-out property <string> text;
+    in property <string> default;
+    callback edited(string);
+    callback done;
+    height: 22px;
+    border-radius: 4px;
+    border-width: 1px;
+    border-color: input.has-focus ? Palette.accent-background
+        : Palette.foreground.transparentize(area.has-hover ? 50% : 80%);
+    clip: true;
+    if input.text == "": Text {
+        x: 6px;
+        width: parent.width - 12px;
+        text: root.default;
+        color: Palette.foreground;
+        opacity: 0.5;
+        overflow: elide;
+    }
+    area := TouchArea { mouse-cursor: MouseCursor.text; clicked => { input.focus(); } }
+    input := TextInput {
+        x: 6px;
+        width: parent.width - 12px;
+        text <=> root.text;
+        color: Palette.foreground;
+        selection-background-color: Palette.selection-background;
+        selection-foreground-color: Palette.selection-foreground;
+        single-line: true;
+        vertical-alignment: center;
+        accessible-role: text-input;
+        accessible-label: "Name of " + root.default;
+        edited => { root.edited(self.text); }
+        accepted => { root.done(); }
+        key-pressed(event) => {
+            if (event.text == Key.Escape) { root.done(); return accept; }
+            reject
+        }
     }
 }
 
@@ -121,6 +162,7 @@ export component AppWindow inherits Window {
     callback wave-resized;
     callback select-session(int);
     callback edited(string, string);
+    callback rename-track(int, string);
     callback set-volume(int, float);
     callback set-muted(int, bool);
     callback seek-view(float);
@@ -504,10 +546,11 @@ export component AppWindow inherits Window {
                                     Rectangle { width: 4px; background: track.color; }
                                     VerticalLayout {
                                         spacing: 4px;
-                                        Text {
+                                        NameField {
                                             text: track.name;
-                                            color: Palette.foreground;
-                                            overflow: elide;
+                                            default: track.default-name;
+                                            edited(text) => { root.rename-track(i, text); }
+                                            done => { keys.focus(); }
                                         }
                                         HorizontalLayout {
                                             spacing: 6px;

@@ -20,10 +20,10 @@ for line in sys.stdin:
             subprocess.run(["ffmpeg", "-v", "error", "-i", os.environ["E2E_TONE"], "-t", "2", "-sample_fmt", "s16",
                             f"{folder}/{file}"], check=True)
             open(f"{folder}/{file[:-5]}.peaks", "wb").write(b"\0\x38" * 40)
-            report("track", name=name, file=file, own=own)
+            report("track", user=number, name=name, file=file, own=own)
         if recordings == 2:
             sys.exit(1)
-        report("marker", time=0.5, text="Ben joined")
+        report("moved", time=0.5, user=1, name="Ben", what="joined")
         threading.Thread(target=lambda: [(report("levels", levels=[0.5, 0.1]), time.sleep(0.1)) for _ in range(60)],
                          daemon=True).start()
     else:

@@ -2,7 +2,7 @@ use std::fs;
 
 use pnp_recorder::capture::to_half;
 use pnp_recorder::pipewire::{AppProps, Node, Source, classify, plan_links};
-use pnp_recorder::session::{Campaign, Session, format_time};
+use pnp_recorder::session::{Campaign, Session, Track, format_time};
 use pnp_recorder::waveform::View;
 
 fn stream(app: &str, binary: &str) -> Node {
@@ -93,4 +93,40 @@ fn player_files_never_clash() {
     std::fs::write(folder.join("bot-01-zo.flac"), "").unwrap();
     assert_eq!(track_file(&folder, "../../Ben"), "bot-02-ben.flac");
     std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn given_names_are_kept_for_the_next_session() {
+    let library = std::env::temp_dir().join(format!("pnp-names-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&library);
+    let campaign = |name: &str| Some(Campaign { name: name.into(), number: 1 });
+    let add = |created: &str, name: &str, track: &str, identity: &str, given: &str| {
+        let mut session = Session::create(&library, "", campaign(name)).unwrap();
+        session.created = created.into();
+        session.tracks.push(Track::new(track, "a.flac".into(), identity.into()));
+        session.rename_track(0, given);
+        session.save().unwrap();
+    };
+    add("2026-01-01", "Strahd", "Ben", "discord:1", " Thorin ");
+    add("2026-01-02", "Avernus", "Ben", "discord:1", "Elena");
+    add("2026-01-03", "Avernus", "Ana", "", "Mira"); // from before people had identities
+    add("2026-01-04", "Avernus", "Cid", "discord:3", "Cid"); // the same as the default
+    let mut next = Session::create(&library, "", campaign("Strahd")).unwrap();
+    assert_eq!(next.usual_name("discord:1", "Ben has a new name").as_deref(), Some("Thorin"));
+    assert_eq!(next.usual_name("discord:2", "Ana").as_deref(), Some("Mira"));
+    assert_eq!(next.usual_name("discord:3", "Cid"), None);
+    assert_eq!(next.usual_name("discord:4", "Ben"), None); // someone else
+    next.campaign = campaign("New");
+    assert_eq!(next.usual_name("discord:1", "Ben").as_deref(), Some("Elena")); // the latest
+
+    next.tracks = vec![Track { mic: true, ..Track::new("USB Mic", "1.flac".into(), "mic:x".into()) },
+        Track::new("Ana (Discord)", "2.flac".into(), "discord:2".into())];
+    let speakers = |s: &Session| s.tracks.iter().map(|t| s.speaker(t).to_owned()).collect::<Vec<_>>();
+    assert_eq!(speakers(&next), ["Ana", "Ana"]);
+    next.rename_track(1, "Game master");
+    assert_eq!(speakers(&next), ["Game master", "Game master"]);
+    next.rename_track(1, "");
+    next.rename_track(0, "Me");
+    assert_eq!(speakers(&next), ["Me", "Ana"]);
+    fs::remove_dir_all(library).unwrap();
 }

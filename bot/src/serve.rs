@@ -100,7 +100,7 @@ pub fn run(bot: &mut Bot, own: Option<u64>, rename: &dyn Fn(u64, Option<String>)
             BotEvent::Audio(user, packet) => match call.players.audio(bot, user, &packet) {
                 Ok(Some((name, file))) => {
                     let own = own == Some(user);
-                    report(Report::Track { name, file, own });
+                    report(Report::Track { user, name, file, own });
                 }
                 Ok(None) => {}
                 Err(text) => {
@@ -110,9 +110,10 @@ pub fn run(bot: &mut Bot, own: Option<u64>, rename: &dyn Fn(u64, Option<String>)
             },
             BotEvent::Joined(user) | BotEvent::Left(user) => {
                 let what = if matches!(event, BotEvent::Joined(_)) { "joined" } else { "left" };
-                let text = format!("{} {what}", person_name(bot, user));
-                call.players.log(&text);
-                report(Report::Marker { time: call.players.started.elapsed().as_secs_f64(), text });
+                let name = person_name(bot, user);
+                call.players.log(&format!("{name} {what}"));
+                let time = call.players.started.elapsed().as_secs_f64();
+                report(Report::Moved { time, user, name, what: what.into() });
             }
             BotEvent::Log(text) => { call.players.log(&text); }
             BotEvent::Connected => {

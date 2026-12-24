@@ -776,12 +776,12 @@ fn it_works_for_the_recorder() {
         assert_eq!(recorder.seen.last(), Some(&Report::Finished { errors: Vec::new() }));
         assert!(recorder.seen.contains(&Report::Connected));
         let tracks: Vec<_> = recorder.seen.iter().filter(|r| matches!(r, Report::Track { .. })).cloned().collect();
-        assert_eq!(tracks, [Report::Track { name: "Ben".into(), file: "bot-01-ben.flac".into(), own: false },
-            Report::Track { name: "Ana".into(), file: "bot-02-ana.flac".into(), own: true }]);
+        assert_eq!(tracks, [Report::Track { user: BEN, name: "Ben".into(), file: "bot-01-ben.flac".into(), own: false },
+            Report::Track { user: ANA, name: "Ana".into(), file: "bot-02-ana.flac".into(), own: true }]);
         let loud = |i: usize| recorder.seen.iter().any(|r|
             matches!(r, Report::Levels { levels } if levels.get(i).is_some_and(|l| (0.2..0.5).contains(l))));
         assert!(loud(0) && loud(1));
-        let markers = recorder.seen.iter().filter(|r| matches!(r, Report::Marker { text, .. } if text == "Ben left")).count();
+        let markers = recorder.seen.iter().filter(|r| matches!(r, Report::Moved { name, what, .. } if name == "Ben" && what == "left")).count();
         assert_eq!(markers, round);
         for (file, frequency, when) in [("bot-01-ben.flac", 880.0, spoke), ("bot-02-ana.flac", 440.0, spoke + 0.5)] {
             let samples = decode(&session.join(file));

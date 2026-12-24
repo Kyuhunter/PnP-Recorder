@@ -22,6 +22,8 @@ Written in Rust and light on memory: about 25 MB while recording two sources.
 **Review**
 - Zoomable waveforms, with volume and mute for each track.
 - Playback from 0.75× to 2×, markers and notes.
+- Click a track's name to change it. Discord and device names are only the default. Transcripts
+  follow, and new sessions use the name you gave last, first of all in the same campaign.
 - Export the mix as MP3, Opus or FLAC.
 - Turn a session into text, with a model on your computer or an online service.
 

@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use pnp_recorder::bot::track_file;
 use pnp_recorder::capture::TrackWriter;
-use pnp_recorder::session::{Recording, Track, format_time};
+use pnp_recorder::session::{Recording, Track, discord_identity, format_time};
 use serde_json::json;
 
 use crate::speaker::Speaker;
@@ -176,7 +176,9 @@ pub fn run(bot: &mut Bot, channel: u64, library: &Path, minutes: Option<f64>,
         match event {
             BotEvent::Audio(user, packet) => if let Some((name, file)) = players.audio(bot, user, &packet)? {
                 println!("{}  new track: {name}", format_time(recording.elapsed()));
-                recording.session.tracks.push(Track { name, file, volume: 1.0, muted: false, mic: false });
+                let identity = discord_identity(user);
+                let renamed = recording.session.usual_name(&identity, &name);
+                recording.session.tracks.push(Track { renamed, ..Track::new(&name, file, identity) });
                 let _ = recording.session.save();
             },
             BotEvent::Joined(user) | BotEvent::Left(user) => {

@@ -13,7 +13,14 @@ use crate::pipewire::{Kind, Source};
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Track {
+    /// What Discord or the system calls it.
     pub name: String,
+    /// The name given to it by hand, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renamed: Option<String>,
+    /// Recognises a person or a device in other sessions.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub identity: String,
     pub file: String,
     #[serde(default = "full_volume")]
     pub volume: f32,
@@ -24,11 +31,27 @@ pub struct Track {
     pub mic: bool,
 }
 
+/// Marks the track of the person whose microphone is recorded too.
+pub const OWN: &str = " (Discord)";
+
 fn full_volume() -> f32 {
     1.0
 }
 
+/// The identity of someone on Discord.
+pub fn discord_identity(user: u64) -> String {
+    format!("discord:{user}")
+}
+
 impl Track {
+    pub fn new(name: &str, file: String, identity: String) -> Self {
+        Self { name: name.into(), renamed: None, identity, file, volume: 1.0, muted: false, mic: false }
+    }
+
+    pub fn shown_name(&self) -> &str {
+        self.renamed.as_deref().unwrap_or(&self.name)
+    }
+
     pub fn gain(&self) -> f32 {
         if self.muted { 0.0 } else { self.volume }
     }
@@ -133,11 +156,42 @@ impl Session {
     /// Who is heard in a track. The bot knows the name of whoever uses the
     /// microphone, because it records them too.
     pub fn speaker<'a>(&'a self, track: &'a Track) -> &'a str {
-        if track.mic && self.tracks.iter().filter(|t| t.mic).count() == 1
-            && let Some(name) = self.tracks.iter().find_map(|t| t.name.strip_suffix(" (Discord)")) {
-            return name;
+        let own = |t: &&Track| t.name.ends_with(OWN);
+        let track = if track.mic && track.renamed.is_none() && self.tracks.iter().filter(|t| t.mic).count() == 1 {
+            self.tracks.iter().find(own).unwrap_or(track)
+        } else {
+            track
+        };
+        track.renamed.as_deref().unwrap_or(track.name.strip_suffix(OWN).unwrap_or(&track.name))
+    }
+
+    /// The name given to someone the last time they took part, preferably in the
+    /// same campaign, where they may play someone else.
+    pub fn usual_name(&self, identity: &str, name: &str) -> Option<String> {
+        let mut others = Self::list(self.folder.parent()?);
+        others.retain(|session| session.folder != self.folder);
+        let campaign = |session: &Self| session.campaign.as_ref().map(|c| c.name.clone());
+        others.sort_by_key(|session| campaign(session) != campaign(self)); // keeps the order otherwise
+        others.iter().flat_map(|session| &session.tracks)
+            // Older sessions only have names.
+            .find(|t| if t.identity.is_empty() { t.name == name } else { t.identity == identity })
+            .and_then(|t| t.renamed.clone())
+    }
+
+    /// Give a track another name. An empty one brings back the default.
+    pub fn rename_track(&mut self, index: usize, name: &str) {
+        let Some(track) = self.tracks.get_mut(index) else { return };
+        let name = name.trim();
+        track.renamed = (!name.is_empty() && name != track.name).then(|| name.into());
+    }
+
+    /// Let markers like "Ben joined" follow a new name.
+    pub fn rename_in_markers(&mut self, old: &str, new: &str) {
+        for marker in &mut self.markers {
+            if let Some(what @ (" joined" | " left")) = marker.text.strip_prefix(old) {
+                marker.text = format!("{new}{what}");
+            }
         }
-        track.name.strip_suffix(" (Discord)").unwrap_or(&track.name)
     }
 
     pub fn audio_path(&self, track: &Track) -> PathBuf {
@@ -164,8 +218,8 @@ impl Session {
 
     fn add_track(&mut self, source: &Source) -> Track {
         let file = format!("{:02}-{}.flac", self.tracks.len() + 1, slug(&source.name));
-        let track = Track { name: source.name.clone(), file, volume: 1.0, muted: false,
-            mic: source.kind == Kind::Mic };
+        let track = Track { mic: source.kind == Kind::Mic, renamed: self.usual_name(&source.key, &source.name),
+            ..Track::new(&source.name, file, source.key.clone()) };
         self.tracks.push(track.clone());
         track
     }

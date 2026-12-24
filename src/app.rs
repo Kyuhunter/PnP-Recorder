@@ -16,7 +16,7 @@ use crate::capture::Capture;
 use crate::pipewire::{DISCORD_KEY, Graph, Kind, Source, command};
 use crate::player::{Export, Player, codec};
 use crate::settings::{Settings, default_library, home};
-use crate::session::{Campaign, Recording, Session, Track, format_time};
+use crate::session::{Campaign, OWN, Recording, Session, Track, discord_identity, format_time};
 use crate::transcript::{self, Choices, Job, LOCAL_MODELS, Request, SERVICES, Transcript};
 use crate::waveform::{COLORS, LANE_HEIGHT, View, loudness};
 
@@ -95,6 +95,8 @@ pub struct App {
     view: View,
     player: Player,
     save_due: Option<Instant>,
+    /// Tracks renamed since the last save, with their speakers' names before.
+    renamed: BTreeMap<usize, String>,
     /// When each line of the shown transcript starts.
     lines: Vec<f64>,
     job: Option<Job>,
@@ -137,6 +139,7 @@ impl App {
             view: View::new(1.0),
             player: Player::new(),
             save_due: None,
+            renamed: BTreeMap::new(),
             lines: Vec::new(),
             job: None,
             dialogs: Default::default(),
@@ -430,15 +433,19 @@ impl App {
                 self.show_bot_channels();
             }
             Report::Connected => self.bot.status = "in the call".into(),
-            Report::Track { name, file, own } => {
+            Report::Track { user, name, file, own } => {
+                let mut shown = name.clone();
                 let mic = self.rows.iter().any(|row| row.capture.is_some() && row.source.kind == Kind::Mic);
                 if let Some(recording) = &mut self.recording {
-                    let shown = if own { format!("{name} (Discord)") } else { name.clone() };
-                    recording.session.tracks.push(Track { name: shown, file, volume: 1.0,
-                        muted: own && mic, mic: false });
+                    let identity = discord_identity(user);
+                    let default = if own { format!("{name}{OWN}") } else { name.clone() };
+                    let renamed = recording.session.usual_name(&identity, &default);
+                    shown = renamed.clone().unwrap_or(name);
+                    recording.session.tracks.push(Track { renamed, muted: own && mic,
+                        ..Track::new(&default, file, identity) });
                     self.save_recording();
                 }
-                self.bot.players.push(Voice { name, own, peak: 0.0, shown_level: 0.0 });
+                self.bot.players.push(Voice { name: shown, own, peak: 0.0, shown_level: 0.0 });
             }
             Report::Levels { levels } => {
                 // After a restart of the bot, its new tracks are the last ones.
@@ -447,9 +454,10 @@ impl App {
                     player.peak = player.peak.max(level);
                 }
             }
-            Report::Marker { time, text } => {
+            Report::Moved { time, user, name, what } => {
                 if let Some(recording) = &mut self.recording {
-                    recording.session.add_marker(time, &text);
+                    let shown = recording.session.usual_name(&discord_identity(user), &name).unwrap_or(name);
+                    recording.session.add_marker(time, &format!("{shown} {what}"));
                     self.save_recording();
                 }
             }
@@ -722,7 +730,7 @@ impl App {
         self.track_model.set_vec(session.map_or(Vec::new(), |s| {
             s.tracks.iter().enumerate().map(|(i, track)| {
                 let (r, g, b) = COLORS[i % COLORS.len()];
-                TrackItem { name: track.name.as_str().into(), color: Color::from_rgb_u8(r, g, b),
+                TrackItem { name: track.shown_name().into(), default_name: track.name.as_str().into(), color: Color::from_rgb_u8(r, g, b),
                     volume: track.volume, muted: track.muted }
             }).collect()
         }));
@@ -736,18 +744,30 @@ impl App {
 
     fn show_transcript(&mut self) {
         let session = self.current.and_then(|i| self.sessions.get(i));
-        let transcript = session.and_then(|s| Transcript::load(&s.folder)).unwrap_or_default();
+        let (transcript, error) = match session.map(Transcript::load_for) {
+            Some(Ok(transcript)) => (transcript.unwrap_or_default(), None),
+            Some(Err(error)) => (Transcript::default(), Some(error)),
+            None => Default::default(),
+        };
         self.lines = transcript.lines.iter().map(|line| line.start).collect();
-        let color = |speaker: &str| {
-            let index = session.and_then(|s| s.tracks.iter().position(|t| s.speaker(t) == speaker)).unwrap_or(0);
+        let color = |file: &str| {
+            let index = session.and_then(|s| s.tracks.iter().position(|t| t.file == file)).unwrap_or(0);
             let (r, g, b) = COLORS[index % COLORS.len()];
             Color::from_rgb_u8(r, g, b)
         };
-        self.line_model.set_vec(transcript.lines.iter().map(|line| LineItem {
-            time: format_time(line.start).into(), color: color(&line.speaker),
+        let items = transcript.lines.iter().map(|line| LineItem {
+            time: format_time(line.start).into(), color: color(&line.track),
             speaker: line.speaker.as_str().into(), text: line.text.as_str().into(),
-        }).collect::<Vec<_>>());
+        }).collect::<Vec<_>>();
+        if items.len() == self.line_model.row_count() { // keeps the place in the list
+            items.into_iter().enumerate().for_each(|(i, item)| update_row(&self.line_model, i, item));
+        } else {
+            self.line_model.set_vec(items);
+        }
         self.window().set_transcript_model(transcript.model.into());
+        if let Some(error) = error {
+            self.message("Can't save the transcript", &error.to_string());
+        }
     }
 
     pub fn open_transcribe(&mut self) {
@@ -833,6 +853,11 @@ impl App {
                     self.window().set_transcribe_progress(done);
                 }
                 transcript::Report::Finished => {
+                    // Names may have changed in the meantime.
+                    self.save_now();
+                    if let Some(Ok(session)) = self.job.as_ref().map(|job| Session::load(&job.session)) {
+                        let _ = Transcript::load_for(&session);
+                    }
                     self.cancel_transcribe();
                     self.show_transcript();
                 }
@@ -859,10 +884,34 @@ impl App {
     }
 
     fn save_now(&mut self) {
-        if self.save_due.take().is_some()
-            && let Some(Err(error)) = self.session().map(|s| s.save()) {
+        if self.save_due.take().is_none() {
+            return;
+        }
+        let renamed = std::mem::take(&mut self.renamed);
+        let Some(session) = self.session() else { return };
+        for (index, old) in &renamed {
+            let new = session.speaker(&session.tracks[*index]).to_owned();
+            session.rename_in_markers(old, &new);
+        }
+        if let Err(error) = session.save() {
             self.message("Can't save changes", &error.to_string());
         }
+        if !renamed.is_empty() {
+            self.show_markers();
+            self.show_transcript();
+        }
+    }
+
+    pub fn rename_track(&mut self, index: usize, name: &str) {
+        let Some(session) = self.session() else { return };
+        let Some(old) = session.tracks.get(index).map(|t| session.speaker(t).to_owned()) else { return };
+        session.rename_track(index, name);
+        self.renamed.entry(index).or_insert(old);
+        if let Some(mut item) = self.track_model.row_data(index) {
+            item.name = name.into(); // as typed, for when the field is shown again
+            update_row(&self.track_model, index, item);
+        }
+        self.save_soon();
     }
 
     pub fn edited(&mut self, title: &str, notes: &str) {
@@ -1299,6 +1348,7 @@ fn connect(window: &AppWindow, app: &Shared) {
     });
     on!(on_rename_marker, |app, index, text| app.rename_marker(index as usize, &text));
     on!(on_remove_marker, |app, index| app.remove_marker(index as usize));
+    on!(on_rename_track, |app, index, name| app.rename_track(index as usize, &name));
     on!(on_open_transcribe, |app| app.open_transcribe());
     on!(on_service_selected, |app, index| app.select_service(index as usize));
     on!(on_transcribe_closed, |app, confirmed| app.transcribe_closed(confirmed));

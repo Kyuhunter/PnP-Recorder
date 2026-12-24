@@ -48,10 +48,11 @@ pub enum Report {
     /// The bot is in the call.
     Connected,
     /// Someone spoke for the first time. `own` is the bot owner's voice.
-    Track { name: String, file: String, own: bool },
+    Track { user: u64, name: String, file: String, own: bool },
     /// Peaks since the last report, in the order of the tracks.
     Levels { levels: Vec<f32> },
-    Marker { time: f64, text: String },
+    /// Someone "joined" or "left".
+    Moved { time: f64, user: u64, name: String, what: String },
     /// Something is wrong, but recording goes on.
     Problem { text: String },
     /// The bot is out of the call and won't be back.

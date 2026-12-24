@@ -18,11 +18,13 @@ python3 - "$work/library" <<'PY'
 import glob, json, sys
 sessions = [json.load(open(p)) for p in sorted(glob.glob(sys.argv[1] + "/*/session.json"))]
 assert len(sessions) == 2 and all(s["duration"] for s in sessions), sessions
-assert [m["text"] for m in sessions[0]["markers"]] == ["Ben joined", "hi m"]
+assert [m["text"] for m in sessions[0]["markers"]] == ["Thorin joined", "hi m"]
 for session, number in zip(sessions, (7, 8)):
     assert session["campaign"] == {"name": "Curse of Strahd", "number": number}, session
     assert session["title"] == f"Curse of Strahd #{number} - {session['created'][:10]}", session
 for session in sessions: # the second time, the bot crashed after starting both tracks
     assert [t["name"] for t in session["tracks"]] == ["zz-last", "Ben", "Ana (Discord)"], session
+    # The second session got the name that was given in the first one.
+    assert [t.get("renamed") for t in session["tracks"]] == [None, "Thorin", None], session
 print("click check passed")
 PY

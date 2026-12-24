@@ -128,7 +128,8 @@ pub fn run(folder: &Path, client: &Client, engine: &Engine, language: &str, prog
         for (turn, text) in request.iter().zip(&partial.done[&key(request)]) {
             if !is_sound(text) {
                 lines.push(Line { start: seconds(turn.start), end: seconds(turn.end),
-                    speaker: session.speaker(&session.tracks[turn.track]).into(), text: text.clone() });
+                    speaker: session.speaker(&session.tracks[turn.track]).into(), text: text.clone(),
+                    track: session.tracks[turn.track].file.clone() });
             }
         }
     }

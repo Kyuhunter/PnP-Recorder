@@ -39,7 +39,7 @@ fn session(name: &str) -> PathBuf {
             })));
         }
         assert_eq!(writer.finish(60.0), "");
-        session.tracks.push(Track { name: name.into(), file, volume: 1.0, muted, mic: i == 0 });
+        session.tracks.push(Track { muted, mic: i == 0, ..Track::new(name, file, String::new()) });
     }
     session.duration = Some(60.0);
     session.save().unwrap();
@@ -116,6 +116,13 @@ fn a_session_becomes_a_transcript_with_names_and_times() {
     assert_eq!(lines, [(1.0, "Ana", "pitch 300"), (4.0, "Ben", "pitch 500"), (9.0, "Ana", "pitch 300"),
         (50.0, "Ana", "pitch 300")]);
     assert_eq!(done.lock().unwrap().last(), Some(&1.0));
+    let mut renamed = Session::load(&folder).unwrap();
+    renamed.rename_track(1, "Thorin");
+    let changed = Transcript::load_for(&renamed).unwrap().unwrap();
+    assert_eq!((&*changed.lines[0].speaker, &*changed.lines[1].speaker), ("Ana", "Thorin"));
+    let text = fs::read_to_string(folder.join("transcript.txt")).unwrap();
+    assert!(text.contains("] Thorin: pitch 500\n") && !text.contains("Ben"), "{text}");
+    Transcript::load_for(&Session::load(&folder).unwrap()).unwrap();
     let text = fs::read_to_string(folder.join("transcript.txt")).unwrap();
     assert!(text.contains("] Ben: pitch 500\n"), "{text}");
     assert!(!folder.join("transcript.partial").exists());

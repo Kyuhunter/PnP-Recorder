@@ -10,13 +10,16 @@ use std::thread;
 use serde::{Deserialize, Serialize};
 
 use crate::pipewire::{Running, command};
-use crate::session::format_time;
+use crate::session::{Session, format_time};
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Line {
     pub start: f64,
     pub end: f64,
     pub speaker: String,
+    /// The file of the track it was said in.
+    #[serde(default)]
+    pub track: String,
     pub text: String,
 }
 
@@ -30,6 +33,26 @@ pub struct Transcript {
 impl Transcript {
     pub fn load(folder: &Path) -> Option<Self> {
         serde_json::from_slice(&fs::read(folder.join("transcript.json")).ok()?).ok()
+    }
+
+    /// Load a session's transcript, with the names its tracks have now.
+    pub fn load_for(session: &Session) -> std::io::Result<Option<Self>> {
+        let Some(mut transcript) = Self::load(&session.folder) else { return Ok(None) };
+        let before = transcript.clone();
+        for line in &mut transcript.lines {
+            let track = session.tracks.iter().find(|track| match &*line.track {
+                "" => session.speaker(track) == line.speaker, // made by an older version
+                file => track.file == file,
+            });
+            if let Some(track) = track {
+                line.track.clone_from(&track.file);
+                line.speaker = session.speaker(track).into();
+            }
+        }
+        if transcript != before {
+            transcript.save(&session.folder)?;
+        }
+        Ok(Some(transcript))
     }
 
     /// Save for the app, and as text for people.
