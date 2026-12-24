@@ -14,19 +14,38 @@ pub struct Client {
     model: String,
     language: String,
     key: Option<String>,
+    names: Vec<String>,
     attempts: u32,
+}
+
+/// How much of the hints models take into account, in bytes. Whisper reads 224 tokens.
+const HINTS: usize = 400;
+
+pub fn agent(timeout: Duration) -> ureq::Agent {
+    #[allow(deprecated)] // only about post-quantum key exchange
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    ureq::Agent::config_builder().http_status_as_error(false)
+        .max_redirects(0) // a key must not go anywhere else
+        .timeout_connect(Some(Duration::from_secs(20)))
+        .timeout_global(Some(timeout)).build().into()
 }
 
 impl Client {
     pub fn new(url: &str, model: &str, language: &str, key: Option<String>) -> Self {
-        #[allow(deprecated)] // only about post-quantum key exchange
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let agent = ureq::Agent::config_builder().http_status_as_error(false)
-            .max_redirects(0) // a key must not go anywhere else
-            .timeout_connect(Some(Duration::from_secs(20)))
-            .timeout_global(Some(Duration::from_secs(900))).build().into();
+        let agent = agent(Duration::from_secs(900));
         Self { agent, url: format!("{url}/audio/transcriptions"), model: model.into(), language: language.into(),
-            key, attempts: 6 }
+            key, names: Vec::new(), attempts: 6 }
+    }
+
+    /// Names that are likely to be heard, most important first.
+    pub fn expect(mut self, names: &[String]) -> Self {
+        let mut length = 0;
+        self.names = names.iter().map(|name| name.split_whitespace().collect::<Vec<_>>().join(" "))
+            .filter(|name| !name.is_empty() && !name.contains(['<', '>'])).take_while(|name| {
+                length += name.len() + 2;
+                length <= HINTS
+            }).collect();
+        self
     }
 
     /// Whether the model says when something was said.
@@ -46,6 +65,11 @@ impl Client {
         if !self.language.is_empty() {
             field(if self.model.starts_with("gpt-transcribe") { "languages[]" } else { "language" }, &self.language);
         }
+        if self.model.starts_with("gpt-transcribe") {
+            self.names.iter().for_each(|name| field("keywords[]", name));
+        } else if !self.names.is_empty() {
+            field("prompt", &format!("{}.", self.names.join(", ")));
+        }
         body.extend(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; \
             filename=\"speech.wav\"\r\nContent-Type: audio/wav\r\n\r\n").bytes());
         body.extend(wav);
@@ -55,44 +79,54 @@ impl Client {
 
     pub fn transcribe(&self, wav: &[u8]) -> Result<Vec<Piece>, String> {
         let (kind, body) = self.form(wav);
-        let mut attempt = 0;
-        loop {
-            attempt += 1;
-            let mut request = self.agent.post(&self.url).header("Content-Type", &kind)
-                .header("User-Agent", "pnp-transcribe");
-            if let Some(key) = &self.key {
-                request = request.header("Authorization", format!("Bearer {key}"));
-            }
-            let (error, wait) = match request.send(&body[..]) {
-                Ok(mut answer) => {
-                    let status = answer.status().as_u16();
-                    let wait = answer.headers().get("retry-after").and_then(|v| v.to_str().ok()?.parse::<f64>().ok());
-                    let text = answer.body_mut().read_to_string().unwrap_or_default();
-                    let json: Value = serde_json::from_str(&text).unwrap_or_default();
-                    if status == 200 {
-                        return pieces(&json).ok_or("The service answered with something unexpected.".into());
-                    }
-                    let detail = json["error"]["message"].as_str().or(json["error"].as_str()).unwrap_or("");
-                    let error = match status {
-                        401 | 403 => format!("The service rejected the API key. {detail}"),
-                        404 => format!("The service doesn't know this address or model. {detail}"),
-                        _ => format!("The service reported a problem ({status}). {detail}"),
-                    };
-                    // Out of credit looks like a rate limit, but waiting doesn't help.
-                    let broke = json["error"]["code"] == "insufficient_quota";
-                    if !(status == 429 || status >= 500) || broke {
-                        return Err(error.trim().into());
-                    }
-                    (error, wait)
-                }
-                Err(error) => (format!("Can't reach the service: {error}"), None),
-            };
-            if attempt >= self.attempts {
-                return Err(error.trim().into());
-            }
-            let wait = wait.unwrap_or(f64::from(1 << attempt)).clamp(0.1, 90.0);
-            thread::sleep(Duration::from_secs_f64(wait));
+        let bearer = format!("Bearer {}", self.key.as_deref().unwrap_or(""));
+        let mut headers = vec![("Content-Type", &*kind)];
+        if self.key.is_some() {
+            headers.push(("Authorization", &bearer));
         }
+        let answer = post(&self.agent, &self.url, &headers, &body, self.attempts)?;
+        pieces(&answer).ok_or("The service answered with something unexpected.".into())
+    }
+}
+
+/// Send a request, again if necessary, and return the JSON that comes back.
+pub fn post(agent: &ureq::Agent, url: &str, headers: &[(&str, &str)], body: &[u8], attempts: u32) -> Result<Value, String> {
+    let mut attempt = 0;
+    loop {
+        attempt += 1;
+        let mut request = agent.post(url).header("User-Agent", "pnp-transcribe");
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        let (error, wait) = match request.send(body) {
+            Ok(mut answer) => {
+                let status = answer.status().as_u16();
+                let wait = answer.headers().get("retry-after").and_then(|v| v.to_str().ok()?.parse::<f64>().ok());
+                let text = answer.body_mut().read_to_string().unwrap_or_default();
+                let json: Value = serde_json::from_str(&text).unwrap_or_default();
+                if status == 200 {
+                    return Ok(json);
+                }
+                let detail = json["error"]["message"].as_str().or(json["error"].as_str()).unwrap_or("");
+                let error = match status {
+                    401 | 403 => format!("The service rejected the API key. {detail}"),
+                    404 => format!("The service doesn't know this address or model. {detail}"),
+                    _ => format!("The service reported a problem ({status}). {detail}"),
+                };
+                // Out of credit looks like a rate limit, but waiting doesn't help.
+                let broke = json["error"]["code"] == "insufficient_quota";
+                if !(status == 429 || status >= 500) || broke {
+                    return Err(error.trim().into());
+                }
+                (error, wait)
+            }
+            Err(error) => (format!("Can't reach the service: {error}"), None),
+        };
+        if attempt >= attempts {
+            return Err(error.trim().into());
+        }
+        let wait = wait.unwrap_or(f64::from(1 << attempt)).clamp(0.1, 90.0);
+        thread::sleep(Duration::from_secs_f64(wait));
     }
 }
 

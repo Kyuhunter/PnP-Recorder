@@ -1,0 +1,138 @@
+import { Button, CheckBox, ComboBox, LineEdit, Palette, TextEdit } from "std-widgets.slint";
+
+component Setting inherits HorizontalLayout {
+    in property <string> name;
+    spacing: 10px;
+    Text { width: 90px; text: root.name; color: Palette.foreground; vertical-alignment: center; }
+    @children
+}
+
+component Label inherits Text {
+    color: Palette.foreground;
+    wrap: word-wrap;
+}
+
+component Window inherits Rectangle {
+    in property <string> title;
+    in property <length> wide;
+    callback closed;
+    background: #00000080;
+    TouchArea { }
+    FocusScope {
+        init => { self.focus(); }
+        key-pressed(event) => {
+            if (event.text == Key.Escape) { root.closed(); }
+            accept
+        }
+        Rectangle {
+            width: min(root.wide, parent.width - 40px);
+            height: min(content.preferred-height, parent.height - 20px);
+            background: Palette.background;
+            border-color: Palette.border;
+            border-width: 1px;
+            border-radius: 8px;
+            content := VerticalLayout {
+                padding: 20px;
+                spacing: 10px;
+                Text { text: root.title; color: Palette.foreground; font-size: 17px; font-weight: 700; }
+                @children
+            }
+        }
+    }
+}
+
+// Asks how to summarise a session.
+export component SummaryDialog inherits Window {
+    in property <[string]> services; // the last one is any other service
+    in-out property <int> service;
+    in-out property <string> url;
+    in-out property <string> model;
+    in-out property <string> key;
+    in-out property <string> setting;
+    in-out property <string> instructions;
+    in-out property <bool> previous;
+    in property <bool> has-previous;
+    in property <bool> has-notes;
+    in property <bool> replaces;
+    callback service-selected(int);
+    callback done(bool);
+    property <bool> here: root.url.starts-with("http://");
+    title: "Summarise this session";
+    wide: 640px;
+    closed => { root.done(false); }
+    Setting {
+        name: "Service";
+        ComboBox {
+            horizontal-stretch: 1;
+            model: root.services;
+            current-index <=> root.service;
+            selected => { root.service-selected(self.current-index); }
+        }
+    }
+    if root.service == root.services.length - 1: Setting {
+        name: "Address";
+        LineEdit { horizontal-stretch: 1; text <=> root.url; placeholder-text: "https://example.com/v1"; }
+    }
+    Setting {
+        name: "Model";
+        LineEdit { horizontal-stretch: 1; text <=> root.model; }
+    }
+    if !root.here: Setting {
+        name: "API key";
+        LineEdit {
+            horizontal-stretch: 1;
+            input-type: password;
+            text <=> root.key;
+            placeholder-text: "Leave empty to use the saved key";
+        }
+    }
+    Label {
+        text: "About the campaign, such as its setting" + (root.has-notes ? ". [[Page]] includes a page from your notes:" : ":");
+    }
+    TextEdit { vertical-stretch: 1; min-height: 50px; preferred-height: 90px; text <=> root.setting; wrap: word-wrap; }
+    Label { text: "What the summary should contain:"; }
+    TextEdit { vertical-stretch: 1; min-height: 50px; preferred-height: 120px; text <=> root.instructions; wrap: word-wrap; }
+    if root.has-previous: CheckBox { text: "Include the summary of the session before"; checked <=> root.previous; }
+    Label {
+        text: (root.here ? "Everything stays on this computer."
+            : "The transcript, your notes for this session" + (root.has-notes ? ", the names of your pages" : "")
+                + " and the texts above are sent to this service, which may charge for it. Ask your players first.")
+            + (root.replaces ? " The current summary will be replaced." : "");
+    }
+    HorizontalLayout {
+        alignment: end;
+        spacing: 8px;
+        Button { text: "Summarise"; primary: true; clicked => { root.done(true); } }
+        Button { text: "Cancel"; clicked => { root.done(false); } }
+    }
+}
+
+// Chooses the folder for notes.
+export component NotesDialog inherits Window {
+    in property <string> folder;
+    in property <string> suggestion;
+    in property <bool> has-note;
+    callback use-suggestion;
+    callback choose;
+    callback open-note;
+    callback stop;
+    title: "Notes in Obsidian";
+    wide: 600px;
+    Label {
+        text: "The app writes a note for each session of a campaign, with its summary, your notes and markers. It only updates its own text, and stops as soon as you change it.";
+    }
+    Label {
+        text: root.folder == "" ? "Choose a folder of its own. In Obsidian, open it with “Open folder as vault”."
+            : "Folder: " + root.folder;
+        font-weight: 700;
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        if root.folder == "": Button { text: "Use " + root.suggestion; primary: true; clicked => { root.use-suggestion(); } }
+        Button { text: root.folder == "" ? "Other folder…" : "Change folder…"; clicked => { root.choose(); } }
+        if root.folder != "": Button { text: "Turn off"; clicked => { root.stop(); } }
+        Rectangle { horizontal-stretch: 1; }
+        if root.has-note: Button { text: "Open this session"; primary: true; clicked => { root.open-note(); } }
+        Button { text: "Close"; clicked => { root.closed(); } }
+    }
+}

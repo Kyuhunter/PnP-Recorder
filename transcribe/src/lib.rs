@@ -1,6 +1,7 @@
 //! Turns a recorded session into a transcript, one track at a time, so that it's
 //! always clear who said what.
 
+pub mod chat;
 pub mod client;
 pub mod local;
 pub mod speech;

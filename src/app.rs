@@ -19,6 +19,8 @@ use crate::player::{Export, Player, codec};
 use crate::settings::{Settings, default_library, home};
 use crate::session::{Campaign, OWN, Recording, Session, Track, discord_identity, format_time};
 use crate::transcript::{self, Choices, Job, LOCAL_MODELS, Request, SERVICES, Transcript};
+use crate::notebook::{self, Mode as NoteMode, Outcome};
+use crate::summary;
 use crate::vault::{self, Conversion, Encryption, Key, Store};
 use crate::waveform::{COLORS, LANE_HEIGHT, View, loudness};
 
@@ -89,6 +91,7 @@ enum Then {
 /// Answers from the system's file dialogs, which run beside the app.
 enum Picked {
     Library(PathBuf),
+    Notes(PathBuf),
     Export(PathBuf),
 }
 
@@ -119,6 +122,10 @@ pub struct App {
     /// When each line of the shown transcript starts.
     lines: Vec<f64>,
     job: Option<Job>,
+    /// The summary as edited since the last save.
+    summary: Option<String>,
+    /// The last problem with writing notes, to report it only once.
+    notes_error: String,
     /// The key that is shown in the dialog about encryption.
     pending_key: Option<Key>,
 
@@ -163,6 +170,8 @@ impl App {
             renamed: BTreeMap::new(),
             lines: Vec::new(),
             job: None,
+            summary: None,
+            notes_error: String::new(),
             pending_key: None,
             dialogs: Default::default(),
             picked: channel(),
@@ -184,6 +193,8 @@ impl App {
         let list = |names: Vec<&str>| ModelRc::from(names.into_iter().map(SharedString::from).collect::<Vec<_>>().as_slice());
         window.set_local_models(list(LOCAL_MODELS.iter().map(|m| m.label).collect()));
         window.set_services(list(SERVICES.iter().map(|s| s.0).chain(["Other…"]).collect()));
+        window.set_summary_services(list(summary::SERVICES.iter().map(|s| s.0).chain(["Other…"]).collect()));
+        window.set_notes_suggestion(suggested_notes().display().to_string().into());
         window.set_languages(list(LANGUAGES.iter().map(|l| l.1).collect()));
 
         app.add_row(Source::discord());
@@ -201,6 +212,7 @@ impl App {
         }
         app.show_rule();
         app.show_encryption();
+        app.show_notes_folder();
         let encryption = app.settings.encryption.clone();
         thread::spawn(move || encryption.prepare()); // may ask to unlock the password store
         app.clean_up();
@@ -782,6 +794,7 @@ impl App {
         self.show_sources();
         self.clean_up();
         self.reload(Some(&session.folder));
+        self.update_note(&session.folder, NoteMode::Update);
     }
 
     pub fn mark(&mut self, text: &str) {
@@ -842,6 +855,7 @@ impl App {
 
     fn show_session(&mut self, index: Option<usize>) {
         self.current = index;
+        self.summary = None;
         let session = index.and_then(|i| self.sessions.get(i));
         self.player.load(session);
         self.view = View::new(session.map_or(1.0, Session::length));
@@ -850,6 +864,7 @@ impl App {
         window.set_current_session(index.map_or(-1, |i| i as i32));
         window.set_session_title(session.map_or("", |s| &s.title).into());
         window.set_notes(session.map_or("", |s| &s.notes).into());
+        window.set_summary(session.map_or(String::new(), |s| summary::load(&s.folder)).into());
         window.set_keep_audio(session.is_some_and(|s| s.keep_audio));
         window.set_audio_gone(session.is_some_and(cleanup::is_gone));
         self.track_model.set_vec(session.map_or(Vec::new(), |s| {
@@ -863,6 +878,183 @@ impl App {
         self.show_transcript();
         self.show_timeline();
         self.show_playback();
+    }
+
+    // -- summary and notes ------------------------------------------------
+
+    pub fn summary_edited(&mut self, text: &str) {
+        if self.current.is_some() {
+            self.summary = Some(text.into());
+            self.save_soon();
+        }
+    }
+
+    fn campaign_name(session: &Session) -> &str {
+        session.campaign.as_ref().map_or("", |campaign| &campaign.name)
+    }
+
+    /// The summary of the session before in the same campaign.
+    fn previous_summary(&self, session: &Session) -> String {
+        let Some(campaign) = &session.campaign else { return String::new() };
+        self.sessions.iter() // latest first
+            .filter(|s| s.created < session.created && s.campaign.as_ref().is_some_and(|c| c.name == campaign.name))
+            .map(|s| summary::load(&s.folder)).find(|text| !text.trim().is_empty()).unwrap_or_default()
+    }
+
+    pub fn open_summary(&mut self) {
+        let Some(session) = self.current.and_then(|i| self.sessions.get(i)) else { return };
+        if self.job.is_some() {
+            return self.message("Already busy", "Please wait for the other transcript or summary, or cancel it first.");
+        }
+        let (choices, window) = (&self.settings.summary, self.window());
+        let service = summary::SERVICES.iter().position(|s| s.1 == choices.url).unwrap_or(summary::SERVICES.len());
+        window.set_summary_service(service as i32);
+        window.set_summary_url(choices.url.as_str().into());
+        window.set_summary_model(choices.model.as_str().into());
+        window.set_summary_key("".into());
+        window.set_summary_instructions(choices.instructions.as_str().into());
+        window.set_summary_previous(choices.previous);
+        window.set_summary_has_previous(!self.previous_summary(session).is_empty());
+        let text = self.settings.campaign_texts.get(Self::campaign_name(session));
+        window.set_summary_setting(text.map_or("", String::as_str).into());
+        window.set_summary_asking(true);
+    }
+
+    pub fn select_summary_service(&mut self, index: usize) {
+        let (_, url, model) = summary::SERVICES.get(index).copied().unwrap_or_default();
+        self.window().set_summary_url(url.into());
+        self.window().set_summary_model(model.into());
+        self.window().set_summary_key("".into()); // it belongs to the other service
+    }
+
+    pub fn summary_closed(&mut self, confirmed: bool) {
+        let window = self.window();
+        if !confirmed {
+            window.set_summary_key("".into());
+            return window.set_summary_asking(false);
+        }
+        let mut choices = summary::Choices {
+            url: window.get_summary_url().trim().into(),
+            model: window.get_summary_model().trim().into(),
+            instructions: window.get_summary_instructions().trim().into(),
+            previous: window.get_summary_previous(),
+        };
+        if choices.instructions.is_empty() {
+            choices.instructions = summary::INSTRUCTIONS.into();
+        }
+        if choices.model.is_empty() || transcript::allowed_host(&choices.url).is_none() {
+            return self.message("Please check the service", "It needs a model and an address that starts with https://.");
+        }
+        self.save_now();
+        let Some(session) = self.current.and_then(|i| self.sessions.get(i)).cloned() else { return };
+        let campaign = Self::campaign_name(&session);
+        let text = window.get_summary_setting().trim().to_owned();
+        let root = self.settings.notes.as_deref().filter(|_| !campaign.is_empty());
+        let setting = match notebook::with_pages(&text, root, campaign) {
+            Ok(setting) => setting,
+            Err(error) => return self.message("Can't include a page", &error), // the dialog stays open
+        };
+        let pages = root.map(|root| notebook::names(root, campaign));
+        let previous = if choices.previous { self.previous_summary(&session) } else { String::new() };
+        let lines = Transcript::load(&session.folder).unwrap_or_default().lines;
+        let prompt = summary::prompt(&summary::Material { session: &session, lines: &lines,
+            instructions: &choices.instructions, setting: &setting, previous: &previous, pages: pages.as_deref() });
+        let key = Some(window.get_summary_key().trim().to_owned()).filter(|key| !key.is_empty());
+        let request = Request { session: session.folder.clone(), engine: choices.engine(), language: String::new(), key,
+            audio_keys: Vec::new(), names: Vec::new(), summary: Some(prompt) };
+        window.set_summary_key("".into());
+        window.set_summary_asking(false);
+        self.settings.campaign_texts.insert(campaign.into(), text);
+        self.settings.summary = choices;
+        self.save_settings();
+        match Job::start(&request) {
+            Ok(job) => {
+                self.job = Some(job);
+                window.set_panel(2);
+                window.set_summarizing("Starting…".into());
+            }
+            Err(error) => self.message("Can't summarise", &format!("pnp-transcribe could not be started: {error}")),
+        }
+    }
+
+    /// Write a session's note, if notes are wanted.
+    fn update_note(&mut self, folder: &Path, mode: NoteMode) {
+        let Some(root) = self.settings.notes.clone() else { return };
+        let listed = self.sessions.iter_mut().find(|session| session.folder == folder);
+        let mut loaded;
+        let session = match listed {
+            Some(session) => session,
+            None => {
+                let Ok(session) = Session::load(folder) else { return };
+                loaded = session;
+                &mut loaded
+            }
+        };
+        let result = notebook::write_session(&root, session, &summary::load(folder), mode).and_then(|outcome| {
+            if outcome == Outcome::Written && !session.noted {
+                session.noted = true;
+                session.save()?;
+            }
+            Ok(())
+        });
+        match result {
+            Ok(()) => self.notes_error.clear(),
+            Err(error) if self.notes_error != error.to_string() => {
+                self.notes_error = error.to_string();
+                self.message("Can't write to your notes", &error.to_string());
+            }
+            Err(_) => {}
+        }
+    }
+
+    fn show_notes_folder(&self) {
+        let folder = self.settings.notes.as_ref().map(|folder| folder.display().to_string());
+        self.window().set_notes_folder(folder.unwrap_or_default().into());
+        let note = self.current.and_then(|i| self.sessions.get(i)).zip(self.settings.notes.as_ref())
+            .and_then(|(session, root)| notebook::find(root, session));
+        self.window().set_notes_has_note(note.is_some());
+    }
+
+    pub fn open_notes(&mut self) {
+        self.save_now();
+        self.show_notes_folder();
+        self.window().set_notes_asking(true);
+    }
+
+    /// Write notes to this folder from now on, beginning with all sessions so far.
+    pub fn use_notes(&mut self, folder: Option<PathBuf>) {
+        if let Some(folder) = &folder && let Err(error) = std::fs::create_dir_all(folder) {
+            return self.message("Can't use this folder", &error.to_string());
+        }
+        self.settings.notes = folder;
+        self.save_settings();
+        self.save_now();
+        if self.settings.notes.is_some() {
+            let recording = self.recording.as_ref().map(|r| r.session.folder.clone());
+            let sessions = Session::list(&self.library).into_iter()
+                .filter(|s| s.campaign.is_some() && Some(&s.folder) != recording.as_ref());
+            for session in sessions {
+                self.update_note(&session.folder, NoteMode::Create);
+            }
+        }
+        self.show_notes_folder();
+    }
+
+    fn choose_notes(&mut self) {
+        let start = self.settings.notes.clone().filter(|p| p.is_dir()).unwrap_or_else(home);
+        let mut kde = command("kdialog");
+        kde.args(["--title", "Where to keep notes", "--getexistingdirectory"]).arg(&start);
+        let mut gnome = command("zenity");
+        gnome.args(["--file-selection", "--directory", "--title=Where to keep notes"]);
+        self.pick(kde, gnome, Picked::Notes);
+    }
+
+    fn open_note(&mut self) {
+        let note = self.current.and_then(|i| self.sessions.get(i)).zip(self.settings.notes.as_ref())
+            .and_then(|(session, root)| notebook::find(root, session));
+        if let Some(path) = note {
+            open_outside(notebook::address(&path));
+        }
     }
 
     // -- transcript -------------------------------------------------------
@@ -900,8 +1092,7 @@ impl App {
             return;
         }
         if self.job.is_some() {
-            self.window().set_panel(1);
-            return self.message("Already transcribing", "Please wait for it to finish, or cancel it first.");
+            return self.message("Already busy", "Please wait for the other transcript or summary, or cancel it first.");
         }
         let choices = &self.settings.transcribe;
         let window = self.window();
@@ -949,8 +1140,12 @@ impl App {
         let choices = &self.settings.transcribe;
         let Some(session) = self.current.and_then(|i| self.sessions.get(i)) else { return };
         let key = Some(key).filter(|key| choices.online && !key.is_empty());
+        let mut names: Vec<String> = session.people().into_iter().map(Into::into).collect();
+        if let (Some(root), Some(campaign)) = (&self.settings.notes, &session.campaign) {
+            names.extend(notebook::names(root, &campaign.name));
+        }
         let request = Request { session: session.folder.clone(), engine: choices.engine(),
-            language: choices.language.clone(), key, audio_keys: vault::known_keys() };
+            language: choices.language.clone(), key, audio_keys: vault::known_keys(), summary: None, names };
         match Job::start(&request) {
             Ok(job) => {
                 self.job = Some(job);
@@ -965,6 +1160,7 @@ impl App {
     pub fn cancel_transcribe(&mut self) {
         self.job = None;
         self.window().set_transcribing("".into());
+        self.window().set_summarizing("".into());
     }
 
     fn follow_job(&mut self) {
@@ -974,8 +1170,22 @@ impl App {
                     let folder = &self.job.as_ref().unwrap().session;
                     let here = self.current.and_then(|i| self.sessions.get(i)).is_some_and(|s| s.folder == *folder);
                     let which = if here { "" } else { " another session" };
-                    self.window().set_transcribing(format!("{text}{which} – {:.0} %", done * 100.0).into());
-                    self.window().set_transcribe_progress(done);
+                    let text = if done < 0.0 { format!("{text}{which}…") } else { format!("{text}{which} – {:.0} %", done * 100.0) };
+                    if self.job.as_ref().unwrap().summary {
+                        self.window().set_summarizing(text.into());
+                    } else {
+                        self.window().set_transcribing(text.into());
+                        self.window().set_transcribe_progress(done);
+                    }
+                }
+                transcript::Report::Finished if self.job.as_ref().is_some_and(|job| job.summary) => {
+                    let folder = self.job.as_ref().unwrap().session.clone();
+                    self.cancel_transcribe();
+                    if self.current.and_then(|i| self.sessions.get(i)).is_some_and(|s| s.folder == folder) {
+                        self.summary = None; // edits of the one that was replaced
+                        self.window().set_summary(summary::load(&folder).into());
+                    }
+                    self.update_note(&folder, NoteMode::Add);
                 }
                 transcript::Report::Finished => {
                     // Names may have changed in the meantime.
@@ -987,8 +1197,9 @@ impl App {
                     self.show_transcript();
                 }
                 transcript::Report::Failed { text } => {
+                    let what = if self.job.as_ref().is_some_and(|job| job.summary) { "summary" } else { "transcription" };
                     self.cancel_transcribe();
-                    self.message("The transcription stopped", &text);
+                    self.message(&format!("The {what} stopped"), &text);
                 }
             }
         }
@@ -1013,18 +1224,22 @@ impl App {
             return;
         }
         let renamed = std::mem::take(&mut self.renamed);
+        let summary = self.summary.take();
         let Some(session) = self.session() else { return };
+        let folder = session.folder.clone();
         for (index, old) in &renamed {
             let new = session.speaker(&session.tracks[*index]).to_owned();
             session.rename_in_markers(old, &new);
         }
-        if let Err(error) = session.save() {
+        let saved = session.save().and_then(|()| summary.map_or(Ok(()), |text| summary::save(&folder, &text)));
+        if let Err(error) = saved {
             self.message("Can't save changes", &error.to_string());
         }
         if !renamed.is_empty() {
             self.show_markers();
             self.show_transcript();
         }
+        self.update_note(&folder, NoteMode::Update);
     }
 
     pub fn rename_track(&mut self, index: usize, name: &str) {
@@ -1251,8 +1466,12 @@ impl App {
         if self.dialogs.iter().any(|(.., d)| matches!(d, Dialog::Convert(_))) {
             return false; // it can be cancelled
         }
-        if self.job.is_some() {
-            if !self.dialogs.iter().any(|(.., d)| matches!(d, Dialog::Quit)) {
+        if let Some(job) = &self.job {
+            if self.dialogs.iter().any(|(.., d)| matches!(d, Dialog::Quit)) {
+                // is being asked already
+            } else if job.summary {
+                self.ask("Still summarising", "Quit anyway? The summary would have to be made again.", "Quit", Dialog::Quit);
+            } else {
                 self.ask("Still transcribing", "Quit anyway? What is done so far is kept, and used when you \
                     transcribe this session with the same settings again.", "Quit", Dialog::Quit);
             }
@@ -1332,6 +1551,7 @@ impl App {
                 self.show_info();
                 self.reload(None);
             }
+            Picked::Notes(folder) => self.use_notes(Some(folder)),
             Picked::Export(path) if codec(&path).is_some() => self.export_to(&path),
             Picked::Export(path) => {
                 let mut name = path.into_os_string();
@@ -1696,6 +1916,14 @@ fn open_outside(target: impl AsRef<std::ffi::OsStr>) {
     thread::spawn(move || command("xdg-open").arg(target).status());
 }
 
+/// Where notes could go: a folder that Obsidian can open as a vault of its own.
+fn suggested_notes() -> PathBuf {
+    let documents = command("xdg-user-dir").arg("DOCUMENTS").stdout(Stdio::piped()).output().ok()
+        .map(|out| PathBuf::from(String::from_utf8_lossy(&out.stdout).trim()))
+        .filter(|path| path.is_absolute()).unwrap_or_else(|| home().join("Documents"));
+    documents.join("PnP Campaigns")
+}
+
 fn free_space(path: &Path) -> Option<f64> {
     let path = path.ancestors().find(|p| p.exists())?;
     let path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).ok()?;
@@ -1774,6 +2002,15 @@ fn connect(window: &AppWindow, app: &Shared) {
     on!(on_cleanup_closed, |app, confirmed| app.cleanup_closed(confirmed));
     on!(on_keep_audio_toggled, |app, keep| app.keep_audio(keep));
     on!(on_rename_track, |app, index, name| app.rename_track(index as usize, &name));
+    on!(on_summary_edited, |app, text| app.summary_edited(&text));
+    on!(on_open_summary, |app| app.open_summary());
+    on!(on_summary_service_selected, |app, index| app.select_summary_service(index as usize));
+    on!(on_summary_closed, |app, confirmed| app.summary_closed(confirmed));
+    on!(on_open_notes, |app| app.open_notes());
+    on!(on_notes_use_suggestion, |app| app.use_notes(Some(suggested_notes())));
+    on!(on_notes_choose, |app| app.choose_notes());
+    on!(on_notes_open, |app| app.open_note());
+    on!(on_notes_stop, |app| app.use_notes(None));
     on!(on_open_transcribe, |app| app.open_transcribe());
     on!(on_service_selected, |app, index| app.select_service(index as usize));
     on!(on_transcribe_closed, |app, confirmed| app.transcribe_closed(confirmed));

@@ -1,0 +1,130 @@
+//! Notes for Obsidian, and what a language model is told.
+
+use std::fs;
+use std::path::PathBuf;
+
+use pnp_recorder::notebook::{Mode, Outcome, address, file_name, find, names, with_pages, write_session};
+use pnp_recorder::session::{Campaign, Session, Track};
+use pnp_recorder::summary::{Material, prompt};
+use pnp_recorder::transcript::Line;
+
+/// An empty folder for notes, and two sessions of a campaign.
+fn setup(name: &str) -> (PathBuf, Session, Session) {
+    let folder = std::env::temp_dir().join(format!("pnp-notes-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&folder);
+    let root = folder.join("notes");
+    fs::create_dir_all(&root).unwrap();
+    let session = |number| Session::create(&folder.join("library"), "",
+        Some(Campaign { name: "Curse: Strahd".into(), number })).unwrap();
+    let (mut first, second) = (session(9), session(10));
+    first.tracks.push(Track { renamed: Some("Thorin".into()), ..Track::new("Ben", "bot-01-ben.flac".into(), String::new()) });
+    first.tracks.push(Track { mic: true, ..Track::new("Some microphone", "02.flac".into(), String::new()) });
+    first.add_marker(1.0, "Ben joined");
+    first.add_marker(65.0, "Boss fight");
+    first.notes = "Bring dice".into();
+    (root, first, second)
+}
+
+#[test]
+fn a_session_becomes_a_note() {
+    let (root, first, second) = setup("write");
+    assert_eq!(write_session(&root, &first, "They met [[Strahd]].", Mode::Update).unwrap(), Outcome::Written);
+    write_session(&root, &second, "", Mode::Update).unwrap();
+    let path = find(&root, &first).unwrap();
+    let date = &first.created[..10];
+    assert_eq!(path, root.join(format!("Curse Strahd/Sessions/Curse Strahd 9 - {date}.md")));
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.starts_with(&format!("---\ncampaign: \"[[Curse Strahd]]\"\nsession: 9\ndate: {date}\n---\n")), "{text}");
+    assert!(text.contains("**Players:** Thorin\n\n## Summary\n\nThey met [[Strahd]].\n\n## Notes\n\nBring dice\n\n\
+        ## Markers\n\n- 0:01:05 Boss fight\n"), "{text}");
+    let page = fs::read_to_string(root.join("Curse Strahd/Curse Strahd.md")).unwrap();
+    let (a, b) = (page.find("Strahd 9 -").unwrap(), page.find("Strahd 10 -").unwrap());
+    assert!(a < b, "in order: {page}");
+}
+
+#[test]
+fn what_people_write_is_never_lost() {
+    let (root, mut first, _) = setup("keep");
+    write_session(&root, &first, "Old summary", Mode::Update).unwrap();
+    first.noted = true;
+    let path = find(&root, &first).unwrap();
+
+    // Around the block, and with the note moved and renamed.
+    let text = fs::read_to_string(&path).unwrap().replace("---\n\n%%", "---\nMine above\n%%") + "\nMine below\n";
+    fs::remove_file(&path).unwrap();
+    let path = root.join("Curse Strahd/The feast.md");
+    fs::write(&path, text).unwrap();
+    first.notes = "Bring more dice".into();
+    assert_eq!(write_session(&root, &first, "Old summary", Mode::Update).unwrap(), Outcome::Written);
+    assert_eq!(find(&root, &first).unwrap(), path);
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.contains("Mine above") && text.contains("Mine below") && text.contains("more dice"), "{text}");
+    assert!(fs::read_to_string(root.join("Curse Strahd/Curse Strahd.md")).unwrap().contains("- [[The feast]]"));
+
+    // Other white space, as from a formatter, isn't a change.
+    fs::write(&path, text.replace("## Notes\n\n", "## Notes\n")).unwrap();
+    assert_eq!(write_session(&root, &first, "Old summary", Mode::Update).unwrap(), Outcome::Written);
+
+    // Inside the block.
+    fs::write(&path, fs::read_to_string(&path).unwrap().replace("Old summary", "My summary")).unwrap();
+    first.notes = "No dice".into();
+    for mode in [Mode::Update, Mode::Create] {
+        assert_eq!(write_session(&root, &first, "Old summary", mode).unwrap(), Outcome::Left);
+    }
+    assert_eq!(write_session(&root, &first, "New summary", Mode::Add).unwrap(), Outcome::Written);
+    let text = fs::read_to_string(&path).unwrap();
+    for part in ["Mine above", "My summary", "Mine below", "New summary", "No dice"] {
+        assert_eq!(text.matches(part).count(), 1, "{part}: {text}");
+    }
+    assert_eq!(text.matches("%% PnP Recorder").count(), 2, "{text}");
+    assert_eq!(write_session(&root, &first, "Newer summary", Mode::Update).unwrap(), Outcome::Written);
+
+    // Without the end of the block.
+    fs::write(&path, fs::read_to_string(&path).unwrap().replace("%% PnP Recorder end %%", "")).unwrap();
+    assert_eq!(write_session(&root, &first, "x", Mode::Update).unwrap(), Outcome::Left);
+
+    // Deleted notes stay deleted, unless notes are set up again.
+    fs::remove_file(&path).unwrap();
+    assert_eq!(write_session(&root, &first, "x", Mode::Update).unwrap(), Outcome::Left);
+    assert!(find(&root, &first).is_none());
+    assert_eq!(write_session(&root, &first, "x", Mode::Create).unwrap(), Outcome::Written);
+    // A folder that isn't there, such as on another drive, isn't made up.
+    assert!(write_session(&root.join("gone"), &first, "x", Mode::Create).is_err() && !root.join("gone").exists());
+}
+
+#[test]
+fn pages_give_names_and_material() {
+    let (root, first, _) = setup("pages");
+    write_session(&root, &first, "", Mode::Update).unwrap();
+    fs::create_dir_all(root.join("Curse Strahd/People")).unwrap();
+    fs::create_dir_all(root.join("Curse Strahd/.trash")).unwrap();
+    fs::write(root.join("Curse Strahd/People/Ireena.md"), "A noble").unwrap();
+    fs::write(root.join("Curse Strahd/.trash/Old.md"), "").unwrap();
+    fs::write(root.join("House rules.md"), "Crits hurt").unwrap();
+    assert_eq!(names(&root, "Curse: Strahd"), ["Ireena"]); // no session notes, and nothing from outside
+    let text = with_pages("Gothic. [[ireena|She]] and [[House rules#Combat]], [[Ireena]]", Some(&root), "Curse: Strahd").unwrap();
+    assert!(text.starts_with("Gothic.") && text.matches("A noble").count() == 1 && text.contains("Crits hurt"), "{text}");
+    assert!(with_pages("[[Nobody]]", Some(&root), "Curse: Strahd").unwrap_err().contains("“Nobody”"));
+    assert_eq!(with_pages("[[Nobody]]", None, "").unwrap(), "[[Nobody]]");
+
+    let line = |speaker: &str, text: &str| Line { start: 0.0, end: 1.0, speaker: speaker.into(), track: String::new(), text: text.into() };
+    let lines = [line("Thorin", "Hello."), line("Thorin", "Who is there?"), line("Ana", "Me.")];
+    let pages = names(&root, "Curse: Strahd");
+    let material = Material { session: &first, lines: &lines, instructions: "Rhyme", setting: "Gothic", previous: "", pages: Some(&pages) };
+    let asked = prompt(&material);
+    assert!(asked.system.contains("[[Name]]") && asked.user.starts_with("<instructions>\nRhyme\n"), "{asked:?}");
+    for part in ["<campaign>\nGothic\n", "<existing_pages>\nIreena\n", "<notes_taken>\nBring dice\n",
+        "<transcript>\nThorin: Hello. Who is there?\nAna: Me.\n</transcript>", "Boss fight"] {
+        assert!(asked.user.contains(part), "{part} in {}", asked.user);
+    }
+    assert!(!asked.user.contains("previous_session"));
+    assert!(!prompt(&Material { pages: None, ..material }).system.contains("[["));
+}
+
+#[test]
+fn names_of_files_work_as_links() {
+    assert_eq!(file_name("Curse of Strahd #12 - 2026-12-24"), "Curse of Strahd 12 - 2026-12-24");
+    assert_eq!(file_name("../a/b [c]|d"), "ab cd");
+    assert_eq!(file_name(" .. "), "Untitled");
+    assert_eq!(address("/a b/ö.md".as_ref()), "obsidian://open?path=%2Fa%20b%2F%C3%B6.md");
+}

@@ -9,8 +9,9 @@ use pnp_recorder::pipewire::command;
 use pnp_recorder::settings::Settings;
 use pnp_recorder::vault::{self, Key};
 use pnp_recorder::transcript::{Engine, Report, Request, allowed_host};
+use pnp_recorder::summary;
 use pnp_transcribe::client::Client;
-use pnp_transcribe::{local, run};
+use pnp_transcribe::{chat, local, run};
 
 fn report(report: &Report) {
     let mut out = std::io::stdout().lock();
@@ -61,7 +62,8 @@ fn transcribe() -> Result<(), String> {
             let file = local::model_file(model, &progress("Downloading the model"))?;
             report(&Report::Progress { text: "Loading the model".into(), done: 0.0 });
             let server = local::Server::start(&file)?;
-            let client = Client::new(&server.url, model, if language.is_empty() { "auto" } else { language }, None);
+            let client = Client::new(&server.url, model, if language.is_empty() { "auto" } else { language }, None)
+                .expect(&request.names);
             run(&request.session, &client, &request.engine, language, &progress("Transcribing"))
         }
         Engine::Online { url, model } => {
@@ -76,7 +78,12 @@ fn transcribe() -> Result<(), String> {
             if key.is_none() && url.starts_with("https") {
                 return Err(format!("There is no API key for {host} yet. Please enter one."));
             }
-            let client = Client::new(url, model, language, key);
+            if let Some(prompt) = &request.summary {
+                report(&Report::Progress { text: "Summarising".into(), done: -1.0 });
+                let text = chat::ask(url, model, key.as_deref(), prompt)?;
+                return summary::save(&request.session, &text).map_err(|e| format!("Can't save the summary: {e}"));
+            }
+            let client = Client::new(url, model, language, key).expect(&request.names);
             run(&request.session, &client, &request.engine, language, &progress("Transcribing"))
         }
     }

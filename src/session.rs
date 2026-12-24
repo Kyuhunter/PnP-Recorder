@@ -90,6 +90,9 @@ pub struct Session {
     /// Whether automatic deletion must leave this session alone.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub keep_audio: bool,
+    /// Whether a note was written about it. If that is gone, it was deleted on purpose.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub noted: bool,
     /// Missing while recording, and after a crash.
     pub duration: Option<f64>,
     #[serde(default)]
@@ -119,7 +122,7 @@ impl Session {
             None => local_time("Session %d %b %Y"),
         };
         let session = Self { folder, title, campaign, created: days_ago(0),
-            keep_audio: false, duration: None, notes: String::new(), tracks: Vec::new(), markers: Vec::new() };
+            keep_audio: false, noted: false, duration: None, notes: String::new(), tracks: Vec::new(), markers: Vec::new() };
         session.save()?;
         Ok(session)
     }
@@ -166,6 +169,19 @@ impl Session {
             track
         };
         track.renamed.as_deref().unwrap_or(track.name.strip_suffix(OWN).unwrap_or(&track.name))
+    }
+
+    /// Everyone whose name is known. Tracks can also be named after devices or apps.
+    pub fn people(&self) -> Vec<&str> {
+        let mut people = Vec::new();
+        for track in &self.tracks {
+            let name = self.speaker(track);
+            let known = track.file.starts_with("bot-") || track.renamed.is_some() || name != track.name;
+            if known && !people.contains(&name) {
+                people.push(name);
+            }
+        }
+        people
     }
 
     /// The name given to someone the last time they took part, preferably in the

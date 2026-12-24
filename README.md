@@ -96,7 +96,7 @@ The bot also works without the recorder's window:
 
 ## Transcripts
 
-On the Review tab, click **Transcribe…**. Every track is transcribed on its own, so
+On the Review tab, open **Transcript** and click **Transcribe…**. Every track is transcribed on its own, so
 the transcript shows who said what. Click a line to hear it. Muted tracks are left out.
 The language is set to German at first; the app remembers what you choose.
 
@@ -117,6 +117,40 @@ kept in your password store.
 
 If a transcription is interrupted, start it again with the same settings and it
 continues where it stopped.
+
+## Summaries
+
+Once a session has a transcript, open **Summary** on the Review tab and click **Summarise…**.
+You decide what the language model is told:
+
+- **About the campaign:** its setting, characters or anything else that helps. This is
+  remembered for each campaign. If you use notes, `[[Page]]` includes the text of a page.
+- **What the summary should contain:** your instructions, remembered for all campaigns.
+
+It also gets your notes and markers and, if you like, the summary of the session before. You
+can edit the result.
+
+Claude, OpenAI and Groq are set up for you and need an API key. They receive the text, but no
+audio. Ask your players first. To keep everything on your computer, use
+[Ollama](https://ollama.com). A long session needs a model with a large context (try
+`OLLAMA_CONTEXT_LENGTH=65536`), which takes several GB of memory.
+
+## Notes in Obsidian
+
+On the Review tab, open **Notes** and click **Obsidian…** to choose a folder, preferably one of
+its own. Open it in [Obsidian](https://obsidian.md) with **Open folder as vault**.
+
+    Curse of Strahd/
+      Curse of Strahd.md        links to all sessions
+      Sessions/                 a note for each session: players, summary, notes, markers
+      Strahd.md, Barovia.md …   your own pages, in any folders you like
+
+- The app only updates its own text, between two `%% PnP Recorder %%` lines. As soon as you change
+  something there, it leaves that text alone. A new summary is then added below.
+- You can move and rename notes within the campaign's folder. Deleted notes stay deleted.
+- The names of your pages help the transcription to spell them right.
+- Transcripts stay in the session's folder. Notes are not encrypted.
+- Sessions without a campaign get no note.
 
 ## Encryption
 
@@ -146,6 +180,7 @@ Each session is a folder in `~/Music/PnP Sessions`, or wherever you choose:
 | `*.peaks` | data for drawing the waveforms |
 | `session.json` | title, campaign, notes, markers and mix |
 | `report.json` | the bot's log, with any lost audio |
+| `summary.md` | the summary |
 | `transcript.txt`, `transcript.json` | the transcript, for you and for the app |
 
 Audio is written as it arrives, so a crash loses at most about the last second.
@@ -157,7 +192,8 @@ Settings are in `~/.config/pnp-recorder/settings.json`.
 |---|---|
 | `src/`, `ui/` | the recorder, with a [Slint](https://slint.dev) interface |
 | `bot/` | the bot, a separate program that the recorder starts when needed |
-| `transcribe/` | makes transcripts, also a separate program |
+| `transcribe/` | makes transcripts and summaries, also a separate program |
+| `src/notebook.rs`, `src/summary.rs` | notes for Obsidian, and what the language model is told |
 | `src/vault.rs` | encryption and its file format |
 | `src/bot.rs`, `src/transcript.rs` | the messages between them |
 

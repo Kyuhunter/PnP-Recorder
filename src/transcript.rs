@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::pipewire::{Running, command};
 use crate::session::{Session, format_time};
+use crate::summary::Prompt;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Line {
@@ -149,22 +150,29 @@ pub struct Request {
     /// Keys for encrypted audio.
     #[serde(default)]
     pub audio_keys: Vec<String>,
+    /// Names that are likely to be heard.
+    #[serde(default)]
+    pub names: Vec<String>,
+    /// Get an answer to this and save it as the summary, instead of transcribing.
+    #[serde(default)]
+    pub summary: Option<Prompt>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "report", rename_all = "snake_case")]
 pub enum Report {
-    /// What is happening, and how much of it is done, from 0 to 1.
+    /// What is happening, and how much of it is done, from 0 to 1. Below 0 if unknown.
     Progress { text: String, done: f32 },
-    /// The transcript has been saved.
+    /// The transcript or summary has been saved.
     Finished,
     Failed { text: String },
 }
 
-/// A transcription in progress. Dropping it cancels it; what has been done is
-/// kept for the next attempt.
+/// A transcription or summary in progress. Dropping it cancels it; what has been
+/// transcribed is kept for the next attempt.
 pub struct Job {
     pub session: PathBuf,
+    pub summary: bool,
     _child: Running,
     reports: Receiver<Report>,
 }
@@ -185,9 +193,9 @@ impl Job {
                     let _ = sender.send(report);
                 }
             }
-            let _ = sender.send(Report::Failed { text: "The transcription stopped unexpectedly.".into() });
+            let _ = sender.send(Report::Failed { text: "The program stopped unexpectedly.".into() });
         });
-        Ok(Self { session: request.session.clone(), _child: child, reports })
+        Ok(Self { session: request.session.clone(), summary: request.summary.is_some(), _child: child, reports })
     }
 
     pub fn next(&self) -> Option<Report> {

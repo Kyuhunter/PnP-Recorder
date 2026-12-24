@@ -102,6 +102,7 @@ export component TranscribeDialog inherits Rectangle {
     in property <[string]> languages;
     in-out property <int> language;
     in property <bool> replaces;
+    in property <bool> has-notes;
     callback service-selected(int);
     callback closed(bool);
     property <bool> other: root.service == root.services.length - 1;
@@ -170,7 +171,7 @@ export component TranscribeDialog inherits Rectangle {
                 }
                 Text {
                     text: (root.online
-                        ? "Everyone's voices are sent to this service, which may charge for it. Ask your players first."
+                        ? "Everyone's voices" + (root.has-notes ? " and the names of your pages" : "") + " are sent to this service, which may charge for it. Ask your players first."
                         : "The audio stays on this computer. A model is downloaded the first time you use it.")
                         + " Muted tracks are left out."
                         + (root.replaces ? " The current transcript will be replaced." : "");

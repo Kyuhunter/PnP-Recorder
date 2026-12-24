@@ -3,6 +3,7 @@ import { BotDialog } from "bot.slint";
 import { Choice } from "choice.slint";
 import { CleanupDialog } from "cleanup.slint";
 import { EncryptionDialog } from "encryption.slint";
+import { NotesDialog, SummaryDialog } from "summary.slint";
 import { LineItem, TranscribeDialog, TranscriptView } from "transcribe.slint";
 export { LineItem }
 
@@ -132,6 +133,31 @@ export component AppWindow inherits Window {
     in property <string> bot-invite;
     in property <string> bot-error;
     in-out property <string> bot-token;
+    in-out property <string> summary;
+    in property <string> summarizing; // while working
+    in property <[string]> summary-services;
+    in-out property <bool> summary-asking;
+    in-out property <int> summary-service;
+    in-out property <string> summary-url;
+    in-out property <string> summary-model;
+    in-out property <string> summary-key;
+    in-out property <string> summary-setting;
+    in-out property <string> summary-instructions;
+    in-out property <bool> summary-previous;
+    in property <bool> summary-has-previous;
+    callback summary-edited(string);
+    callback open-summary;
+    callback summary-service-selected(int);
+    callback summary-closed(bool);
+    in property <string> notes-folder; // empty: no notes are written
+    in property <string> notes-suggestion;
+    in property <bool> notes-has-note;
+    in-out property <bool> notes-asking;
+    callback open-notes;
+    callback notes-use-suggestion;
+    callback notes-choose;
+    callback notes-open;
+    callback notes-stop;
     callback open-bot;
     callback check-bot;
     callback open-portal;
@@ -816,8 +842,15 @@ export component AppWindow inherits Window {
                             HorizontalLayout {
                                 Tab { text: "Notes"; current: root.panel == 0; clicked => { root.panel = 0; } }
                                 Tab { text: "Transcript"; current: root.panel == 1; clicked => { root.panel = 1; } }
+                                Tab { text: "Summary"; current: root.panel == 2; clicked => { root.panel = 2; } }
                                 Rectangle { horizontal-stretch: 1; }
-                                Button { text: "Transcribe…"; enabled: !root.audio-gone; clicked => { root.open-transcribe(); } }
+                                if root.panel == 0: Button { text: "Obsidian…"; clicked => { root.open-notes(); } }
+                                if root.panel == 1: Button { text: "Transcribe…"; enabled: !root.audio-gone; clicked => { root.open-transcribe(); } }
+                                if root.panel == 2: Button {
+                                    text: "Summarise…";
+                                    enabled: root.transcript.length > 0;
+                                    clicked => { root.open-summary(); }
+                                }
                             }
                             if root.panel == 0: TextEdit {
                                 vertical-stretch: 1;
@@ -825,6 +858,26 @@ export component AppWindow inherits Window {
                                 placeholder-text: "Notes for this session";
                                 wrap: word-wrap;
                                 edited => { root.edited(root.session-title, root.notes); }
+                            }
+                            if root.panel == 2 && root.summarizing != "": HorizontalLayout {
+                                spacing: 10px;
+                                Text {
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    text: root.summarizing;
+                                    color: Palette.foreground;
+                                    overflow: elide;
+                                    vertical-alignment: center;
+                                }
+                                Button { text: "Cancel"; clicked => { root.cancel-transcribe(); } }
+                            }
+                            if root.panel == 2: TextEdit {
+                                vertical-stretch: 1;
+                                text <=> root.summary;
+                                placeholder-text: root.transcript.length > 0 ? "No summary yet. Click Summarise…, or write one yourself."
+                                    : "No summary yet. Make a transcript first, or write one yourself.";
+                                wrap: word-wrap;
+                                edited(text) => { root.summary-edited(text); }
                             }
                             if root.panel == 1: TranscriptView {
                                 vertical-stretch: 1;
@@ -841,6 +894,33 @@ export component AppWindow inherits Window {
                 }
             }
         }
+    }
+
+    if root.summary-asking: SummaryDialog {
+        services: root.summary-services;
+        service <=> root.summary-service;
+        url <=> root.summary-url;
+        model <=> root.summary-model;
+        key <=> root.summary-key;
+        setting <=> root.summary-setting;
+        instructions <=> root.summary-instructions;
+        previous <=> root.summary-previous;
+        has-previous: root.summary-has-previous;
+        has-notes: root.notes-folder != "";
+        replaces: root.summary != "";
+        service-selected(index) => { root.summary-service-selected(index); }
+        done(confirmed) => { root.summary-closed(confirmed); keys.focus(); }
+    }
+
+    if root.notes-asking: NotesDialog {
+        folder: root.notes-folder;
+        suggestion: root.notes-suggestion;
+        has-note: root.notes-has-note;
+        use-suggestion => { root.notes-use-suggestion(); }
+        choose => { root.notes-choose(); }
+        open-note => { root.notes-open(); }
+        stop => { root.notes-stop(); }
+        closed => { root.notes-asking = false; keys.focus(); }
     }
 
     if root.bot-asking: BotDialog {
@@ -881,6 +961,7 @@ export component AppWindow inherits Window {
     }
 
     if root.transcribe-asking: TranscribeDialog {
+        has-notes: root.notes-folder != "";
         online <=> root.transcribe-online;
         local-models: root.local-models;
         local-model <=> root.local-model;

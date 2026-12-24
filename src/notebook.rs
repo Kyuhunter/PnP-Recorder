@@ -1,0 +1,234 @@
+//! Writes sessions into a folder of Markdown notes, made for Obsidian.
+//!
+//! The app only looks after blocks between two markers. The first one holds a
+//! checksum of the block: once people have changed it, it is theirs.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use sha2::{Digest, Sha256};
+
+use crate::session::{Session, format_time};
+
+const MARK: &str = "%% PnP Recorder";
+const END: &str = "%% PnP Recorder end %%";
+/// The block with links to all sessions, on the campaign's own page.
+const SESSIONS: &str = "sessions";
+
+/// How far to go when a note isn't as the app left it.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Mode {
+    /// Leave notes alone that were changed or deleted.
+    Update,
+    /// Also write notes that are missing.
+    Create,
+    /// Also add the text to notes that were changed, below what is there.
+    Add,
+}
+
+#[derive(PartialEq, Debug)]
+pub enum Outcome {
+    Written,
+    /// People have changed the text or deleted the note, so nothing was done.
+    Left,
+}
+
+/// A name for a file that Obsidian can link to.
+pub fn file_name(text: &str) -> String {
+    let clean: String = text.chars().map(|c| if c.is_control() { ' ' } else { c })
+        .filter(|c| !"#^[]|\\/:*?\"<>%".contains(*c)).take(100).collect();
+    let clean = clean.split_whitespace().collect::<Vec<_>>().join(" ");
+    let clean = clean.trim_matches('.').trim();
+    if clean.is_empty() { "Untitled".into() } else { clean.into() }
+}
+
+fn checksum(text: &str) -> String {
+    let words = text.split_whitespace().collect::<Vec<_>>().join(" "); // formatters may change the rest
+    Sha256::digest(words).iter().take(6).map(|b| format!("{b:02x}")).collect()
+}
+
+fn block(id: &str, content: &str) -> String {
+    let content = content.replace(MARK, "PnP Recorder");
+    let content = content.trim();
+    format!("{MARK} {id} {} – kept up to date by the app until you change it %%\n\n{content}\n\n{END}\n", checksum(content))
+}
+
+fn start(id: &str) -> String {
+    format!("{MARK} {id} ")
+}
+
+/// Put new content into a note's block. None if that isn't up to the app.
+fn replace(text: &str, id: &str, content: &str, mode: Mode) -> Option<String> {
+    let from = text.find(&start(id))?;
+    let line = text[from..].find('\n').map_or(text.len(), |n| from + n + 1);
+    let end = text[line..].find(END).map(|n| line + n);
+    let sum = text[from + start(id).len()..line].split(' ').next().unwrap_or("");
+    if let Some(end) = end && checksum(&text[line..end]) == sum {
+        let after = text[end + END.len()..].strip_prefix('\n').unwrap_or(&text[end + END.len()..]);
+        return Some(format!("{}{}{after}", &text[..from], block(id, content)));
+    }
+    if mode != Mode::Add {
+        return None;
+    }
+    // The old text stays, but without markers.
+    let old = end.map_or(text[line..].to_owned(), |end| {
+        format!("{}{}", &text[line..end], text[end + END.len()..].trim_start_matches('\n'))
+    });
+    Some(format!("{}{}\n\n{}", &text[..from], old.trim(), block(id, content)))
+}
+
+/// All notes in a folder and below, but nothing hidden.
+fn notes(folder: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        let (path, Ok(kind)) = (entry.path(), entry.file_type()) else { continue };
+        if entry.file_name().to_string_lossy().starts_with('.') {
+            continue;
+        }
+        if kind.is_dir() {
+            found.extend(notes(&path));
+        } else if path.extension().is_some_and(|e| e == "md") {
+            found.push(path);
+        }
+    }
+    found.sort();
+    found
+}
+
+fn stem(path: &Path) -> String {
+    path.file_stem().unwrap_or_default().to_string_lossy().into()
+}
+
+fn write(path: &Path, text: &str) -> io::Result<()> {
+    if fs::read_to_string(path).is_ok_and(|old| old == text) {
+        return Ok(());
+    }
+    fs::create_dir_all(path.parent().unwrap())?;
+    let temporary = path.with_extension("md.tmp");
+    fs::write(&temporary, text)?;
+    fs::rename(temporary, path)
+}
+
+fn session_id(session: &Session) -> String {
+    session.folder.file_name().unwrap_or_default().to_string_lossy().replace(' ', "_")
+}
+
+fn campaign_folder(root: &Path, campaign: &str) -> PathBuf {
+    root.join(file_name(campaign))
+}
+
+/// The note of a session, wherever in its campaign's folder it is now.
+pub fn find(root: &Path, session: &Session) -> Option<PathBuf> {
+    let folder = campaign_folder(root, &session.campaign.as_ref()?.name);
+    let start = start(&session_id(session));
+    notes(&folder).into_iter().find(|path| fs::read_to_string(path).is_ok_and(|text| text.contains(&start)))
+}
+
+fn content(session: &Session, summary: &str) -> String {
+    let mut parts = Vec::new();
+    let people = session.people();
+    if !people.is_empty() {
+        parts.push(format!("**Players:** {}", people.join(", ")));
+    }
+    for (heading, text) in [("Summary", summary), ("Notes", &session.notes)] {
+        if !text.trim().is_empty() {
+            parts.push(format!("## {heading}\n\n{}", text.trim()));
+        }
+    }
+    let markers: Vec<_> = session.markers.iter()
+        .filter(|m| !m.text.trim().is_empty() && !m.text.ends_with(" joined") && !m.text.ends_with(" left"))
+        .map(|m| format!("- {} {}", format_time(m.time), m.text.trim())).collect();
+    if !markers.is_empty() {
+        parts.push(format!("## Markers\n\n{}", markers.join("\n")));
+    }
+    parts.join("\n\n")
+}
+
+/// Write a session's note, and link it on the page of its campaign.
+pub fn write_session(root: &Path, session: &Session, summary: &str, mode: Mode) -> io::Result<Outcome> {
+    let Some(campaign) = &session.campaign else { return Ok(Outcome::Left) };
+    if !root.is_dir() { // such as a drive that isn't there
+        return Err(io::Error::new(io::ErrorKind::NotFound, format!("{} does not exist.", root.display())));
+    }
+    let (id, content) = (session_id(session), content(session, summary));
+    if let Some(path) = find(root, session) {
+        let Some(text) = replace(&fs::read_to_string(&path)?, &id, &content, mode) else { return Ok(Outcome::Left) };
+        write(&path, &text)?;
+    } else if session.noted && mode == Mode::Update {
+        return Ok(Outcome::Left);
+    } else {
+        let folder = campaign_folder(root, &campaign.name).join("Sessions");
+        let name = file_name(&session.title);
+        let path = (1..).map(|n| folder.join(if n == 1 { format!("{name}.md") } else { format!("{name} ({n}).md") }))
+            .find(|path| !path.exists()).unwrap();
+        let date = session.created.get(..10).unwrap_or("");
+        write(&path, &format!("---\ncampaign: \"[[{}]]\"\nsession: {}\ndate: {date}\n---\n\n{}",
+            file_name(&campaign.name), campaign.number, block(&id, &content)))?;
+    }
+    link_sessions(root, &campaign.name)?;
+    Ok(Outcome::Written)
+}
+
+fn link_sessions(root: &Path, campaign: &str) -> io::Result<()> {
+    let folder = campaign_folder(root, campaign);
+    let page = folder.join(format!("{}.md", file_name(campaign)));
+    // The IDs begin with the date and time.
+    let mut sessions: Vec<_> = notes(&folder).into_iter().filter(|path| *path != page).filter_map(|path| {
+        let text = fs::read_to_string(&path).ok()?;
+        let id = text.split_once(&format!("{MARK} "))?.1.split(' ').next()?.to_owned();
+        Some((id, stem(&path)))
+    }).collect();
+    sessions.sort();
+    let links: String = sessions.iter().map(|(_, name)| format!("- [[{name}]]\n")).collect();
+    let text = match fs::read_to_string(&page) {
+        Ok(text) => match replace(&text, SESSIONS, &links, Mode::Update) {
+            Some(text) => text,
+            None => return Ok(()),
+        },
+        Err(error) if error.kind() == io::ErrorKind::NotFound => format!("## Sessions\n\n{}", block(SESSIONS, &links)),
+        Err(error) => return Err(error),
+    };
+    write(&page, &text)
+}
+
+/// The names of a campaign's pages, latest first: people, places and so on.
+pub fn names(root: &Path, campaign: &str) -> Vec<String> {
+    let folder = campaign_folder(root, campaign);
+    let mut pages: Vec<_> = notes(&folder).into_iter()
+        .filter(|path| fs::read_to_string(path).is_ok_and(|text| !text.contains(MARK)))
+        .map(|path| (fs::metadata(&path).and_then(|m| m.modified()).ok(), stem(&path))).collect();
+    pages.sort_by(|a, b| b.cmp(a));
+    pages.into_iter().map(|(_, name)| name).filter(|name| (2..=40).contains(&name.chars().count())
+        && !name.contains(['<', '>'])).collect()
+}
+
+/// Add the text of every page that `text` mentions as [[Page]].
+pub fn with_pages(text: &str, root: Option<&Path>, campaign: &str) -> Result<String, String> {
+    let Some(root) = root else { return Ok(text.into()) };
+    let mut result = text.to_owned();
+    let mut added = Vec::new();
+    for link in text.split("[[").skip(1).filter_map(|rest| Some(rest.split_once("]]")?.0)) {
+        let name = link.split(['|', '#']).next().unwrap_or("").trim();
+        let wanted = name.to_lowercase();
+        if wanted.is_empty() || added.contains(&wanted) {
+            continue;
+        }
+        let page = notes(&campaign_folder(root, campaign)).into_iter().chain(notes(root))
+            .find(|path| stem(path).to_lowercase() == wanted)
+            .ok_or_else(|| format!("There is no page called “{name}” in your notes."))?;
+        let page = fs::read_to_string(&page).map_err(|e| format!("Can't read the page “{name}”: {e}"))?;
+        result += &format!("\n\n<page name=\"{name}\">\n{}\n</page>", page.trim());
+        added.push(wanted);
+    }
+    Ok(result)
+}
+
+/// The address that shows a note in Obsidian.
+pub fn address(path: &Path) -> String {
+    let path: String = path.to_string_lossy().bytes().map(|b| match b {
+        b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => char::from(b).to_string(),
+        _ => format!("%{b:02X}"),
+    }).collect();
+    format!("obsidian://open?path={path}")
+}

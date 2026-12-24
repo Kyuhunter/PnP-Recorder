@@ -205,3 +205,63 @@ fn damaged_downloads_are_refused() {
     assert_eq!(fs::read(&path).unwrap(), b"abc");
     fs::remove_file(path).unwrap();
 }
+
+/// Answers with these JSON texts in turn, and passes on what was asked.
+fn answers(texts: &'static [&'static str]) -> (String, std::sync::mpsc::Receiver<String>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let (sender, seen) = std::sync::mpsc::channel();
+    thread::spawn(move || for (stream, text) in listener.incoming().zip(texts) {
+        let mut stream = stream.unwrap();
+        let mut input = BufReader::new(stream.try_clone().unwrap());
+        let mut head = String::new();
+        while !head.ends_with("\r\n\r\n") {
+            if input.read_line(&mut head).unwrap() == 0 { return }
+        }
+        let length = head.to_lowercase().split("content-length: ").nth(1).unwrap().lines().next().unwrap().parse().unwrap();
+        let mut body = vec![0; length];
+        input.read_exact(&mut body).unwrap();
+        write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len()).unwrap();
+        sender.send(head + &String::from_utf8(body).unwrap()).unwrap();
+    });
+    (url, seen)
+}
+
+#[test]
+fn summaries_come_from_either_kind_of_service() {
+    use pnp_recorder::summary::Prompt;
+    use pnp_transcribe::chat::ask;
+    let prompt = Prompt { system: "Be brief".into(), user: "word ".repeat(1000) };
+    let (url, seen) = answers(&[
+        r#"{"content": [{"type": "thinking", "thinking": "hm"}, {"type": "text", "text": "They won."}], "stop_reason": "end_turn"}"#,
+        r#"{"content": [{"type": "text", "text": "They"}], "stop_reason": "max_tokens"}"#,
+        r#"{"choices": [{"message": {"content": "<think>hm</think>\nThey lost."}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 1010}}"#,
+        r#"{"choices": [{"message": {"content": "They"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 300}}"#,
+        r#"{"choices": [{"message": {"content": ""}, "finish_reason": "stop"}]}"#,
+    ]);
+    let claude = format!("{url}/anthropic/v1");
+    assert_eq!(ask(&claude, "claude-x", Some("sk-a"), &prompt).unwrap(), "They won.");
+    let request = seen.recv().unwrap();
+    assert!(request.starts_with("POST /anthropic/v1/messages ") && request.to_lowercase().contains("anthropic-version: "), "{request}");
+    assert!(request.contains("Bearer sk-a") && request.contains(r#""system":"Be brief""#), "{request}");
+    assert!(ask(&claude, "claude-x", Some("sk-a"), &prompt).unwrap_err().contains("before the summary was complete"));
+    let other = format!("{url}/v1");
+    assert_eq!(ask(&other, "x", None, &prompt).unwrap(), "They lost.");
+    let request = seen.recv().and_then(|_| seen.recv()).unwrap();
+    assert!(request.starts_with("POST /v1/chat/completions ") && !request.to_lowercase().contains("authorization"), "{request}");
+    assert!(ask(&other, "x", None, &prompt).unwrap_err().contains("only read a part"));
+    assert!(ask(&other, "x", None, &prompt).unwrap_err().contains("nothing"));
+}
+
+#[test]
+fn names_are_passed_on_as_hints() {
+    let folder = session("names");
+    let names: Vec<String> = ["Strahd", "a <b>", "Barovia"].into_iter().map(Into::into).chain((0..200).map(|i| format!("Name {i}"))).collect();
+    for (model, hint) in [("whisper-x", "name=\"prompt\"\r\n\r\nStrahd, Barovia, Name 0, "),
+        ("gpt-transcribe", "name=\"keywords[]\"\r\n\r\nBarovia\r\n")] {
+        let (url, seen) = service(&[]);
+        run(&folder, &Client::new(&url, model, "de", None).expect(&names), &online(&url, model), "de", &|_| ()).unwrap();
+        let seen = seen.lock().unwrap();
+        assert!(seen[0].form.contains(hint) && !seen[0].form.contains("<b>") && !seen[0].form.contains("Name 100"), "{}", seen[0].form);
+    }
+}

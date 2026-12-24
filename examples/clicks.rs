@@ -265,10 +265,43 @@ fn main() {
             13 => {
                 assert!(ui.get_playing() && app.borrow_mut().position() > 0.3); // an encrypted track
                 app.borrow_mut().toggle_play();
+                ui.set_panel(0);
+                shot("notes-panel");
+                app.borrow_mut().open_notes();
+                assert!(ui.get_notes_asking() && ui.get_notes_folder().is_empty() && !ui.get_notes_has_note());
+                shot("notes-off");
+                let notes = std::path::PathBuf::from(std::env::var("E2E_SHOTS").unwrap()).join("notes");
+                app.borrow_mut().use_notes(Some(notes.clone()));
+                assert!(ui.get_notes_has_note());
+                shot("notes-on");
+                press(Key::Escape.into());
+                assert!(!ui.get_notes_asking());
+                std::fs::write(notes.join("Curse of Strahd/Strahd.md"), "Counts are vampires").unwrap();
+                ui.set_panel(2);
+                app.borrow_mut().open_summary();
+                assert!(ui.get_summary_asking() && !ui.get_summary_has_previous());
+                shot("ask-summary");
+                ui.set_summary_setting("A gothic land. [[Nobody]]".into());
+                ui.set_summary_key("sk-claude".into());
+                ui.invoke_summary_closed(true);
+                assert_eq!(ui.get_dialog_title(), "Can't include a page");
+                press(Key::Return.into());
+                assert!(ui.get_summary_asking());
+                ui.set_summary_setting("A gothic land. [[Strahd]]".into());
+                assert!(ui.get_dialog_title().is_empty());
+                ui.invoke_summary_closed(true);
+                assert!(!ui.get_summary_asking() && ui.get_summary_key().is_empty());
                 ui.set_tab(0);
                 click(95.0, 580.0);
             }
             14 => {
+                assert_eq!((ui.get_summary().as_str(), ui.get_summarizing().as_str()), ("They met [[Strahd]].", ""));
+                ui.set_tab(1);
+                shot("summary");
+                ui.set_tab(0);
+                app.borrow_mut().open_summary();
+                assert_eq!(ui.get_summary_setting(), "A gothic land. [[Strahd]]"); // remembered
+                ui.invoke_summary_closed(false);
                 // Two sessions of this campaign now, one of them being recorded.
                 ui.invoke_open_cleanup();
                 assert_eq!(ui.get_cleanup_mode(), 0);

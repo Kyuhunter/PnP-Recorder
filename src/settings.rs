@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::cleanup::Rule;
 use crate::pipewire::command;
+use crate::summary;
 use crate::transcript::Choices;
 use crate::vault::Encryption;
 
@@ -29,6 +30,13 @@ pub struct Settings {
     pub campaign_channels: BTreeMap<String, u64>,
     #[serde(default)]
     pub transcribe: Choices,
+    #[serde(default)]
+    pub summary: summary::Choices,
+    /// What was said about each campaign, such as its setting. "" is for sessions without one.
+    #[serde(default)]
+    pub campaign_texts: BTreeMap<String, String>,
+    /// The folder for notes, if they are wanted.
+    pub notes: Option<PathBuf>,
     #[serde(default)]
     pub encryption: Encryption,
     /// When to delete old audio.

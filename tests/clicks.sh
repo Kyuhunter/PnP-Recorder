@@ -68,5 +68,9 @@ items = json.load(open(sys.argv[1] + "/../one-password.json"))
 assert [item["title"] for item in items] == ["PnP Recorder audio key " + settings["key"]], settings
 assert settings["on"] and settings["store"] == "one_password", settings
 assert files(sys.argv[1] + "/../secrets/*") == [], "the key should have moved"
+notes = sorted(glob.glob(sys.argv[1] + "/../notes/Curse of Strahd/Sessions/*.md"))
+assert len(notes) == 2, notes # the second one was written when the recording stopped
+note = open(notes[0]).read()
+assert "**Players:** Thorin, Ana" in note and "They met [[Strahd]]." in note and "- 0:00:0" in note, note
 print("click check passed")
 PY
