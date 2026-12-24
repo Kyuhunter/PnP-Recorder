@@ -19,7 +19,7 @@ use crate::player::{Export, Player, codec};
 use crate::settings::{Settings, default_library, home};
 use crate::session::{Campaign, OWN, Recording, Session, Track, discord_identity, format_time};
 use crate::transcript::{self, Choices, Job, LOCAL_MODELS, Request, SERVICES, Transcript};
-use crate::vault::{self, Conversion, Key};
+use crate::vault::{self, Conversion, Encryption, Key, Store};
 use crate::waveform::{COLORS, LANE_HEIGHT, View, loudness};
 
 slint::include_modules!();
@@ -68,6 +68,16 @@ enum Dialog {
     Replace(PathBuf),
     Export(Export),
     Convert(Conversion),
+    /// Waiting for a key, and what to do then.
+    Key(Receiver<Result<(), String>>, Then),
+}
+
+enum Then {
+    Record,
+    /// Use these settings, and convert existing recordings if wanted.
+    Encrypt(Encryption, bool),
+    ShowSaved,
+    Added(Key),
 }
 
 /// Answers from the system's file dialogs, which run beside the app.
@@ -618,7 +628,11 @@ impl App {
 
     fn start_recording(&mut self) {
         let title = self.window().get_new_title();
-        let encrypted = match self.settings.encryption.prepare() {
+        let encryption = self.settings.encryption.clone();
+        if encryption.on && !vault::is_ready(&encryption.key) {
+            return self.wait_for_key(Then::Record, move || encryption.prepare().map(drop));
+        }
+        let encrypted = match encryption.prepare() {
             Ok(encrypted) => encrypted,
             Err(error) => return self.message("Can't record encrypted", &error),
         };
@@ -845,7 +859,7 @@ impl App {
         let Some(session) = self.current.and_then(|i| self.sessions.get(i)) else { return };
         let key = Some(key).filter(|key| choices.online && !key.is_empty());
         let request = Request { session: session.folder.clone(), engine: choices.engine(),
-            language: choices.language.clone(), key };
+            language: choices.language.clone(), key, audio_keys: vault::known_keys() };
         match Job::start(&request) {
             Ok(job) => {
                 self.job = Some(job);
@@ -1102,6 +1116,7 @@ impl App {
                 match dialog {
                     Dialog::Export(export) => export.progress(),
                     Dialog::Convert(conversion) => conversion.progress(),
+                    Dialog::Key(..) => 0.0, // which also offers to cancel
                     _ => -1.0,
                 }),
             None => (&empty, &empty, &empty, -1.0),
@@ -1305,6 +1320,7 @@ impl App {
         self.pending_key = None;
         let window = self.window();
         window.set_encryption_choice(self.settings.encryption.on);
+        window.set_encryption_store(self.settings.encryption.store as i32);
         window.set_encryption_note("".into());
         self.encryption_edited();
         window.set_encryption_asking(true);
@@ -1323,7 +1339,7 @@ impl App {
         let window = self.window();
         let on = window.get_encryption_choice();
         let new = on && self.settings.encryption.key.is_empty()
-            && !self.pending_key.as_ref().is_some_and(|key| vault::find(&key.id()).is_ok());
+            && !self.pending_key.as_ref().is_some_and(|key| vault::is_ready(&key.id()));
         if new {
             self.pending_key.get_or_insert_with(Key::generate);
         }
@@ -1338,26 +1354,64 @@ impl App {
         }.into());
     }
 
-    pub fn show_key(&mut self) {
-        match vault::find(&self.settings.encryption.key) {
-            Ok(key) => self.window().set_encryption_key(key.recovery().into()),
-            Err(error) => self.window().set_encryption_note(error.into()),
+    /// Get or save a key in the background, because people may have to approve it.
+    fn wait_for_key(&mut self, then: Then, work: impl FnOnce() -> Result<(), String> + Send + 'static) {
+        if self.dialogs.iter().any(|(.., d)| matches!(d, Dialog::Key(..))) {
+            return;
         }
+        let (sender, result) = channel();
+        thread::spawn(move || sender.send(work()));
+        self.ask("Waiting for the key", "You may have to unlock your password store or approve this in 1Password.", "",
+            Dialog::Key(result, then));
     }
 
-    pub fn add_key(&mut self, text: &str) {
-        let note = match Key::from_recovery(text).ok_or("That is not a complete recovery key.".into())
-            .and_then(|key| vault::store(&key).map(|()| key)) {
-            Ok(key) => {
+    fn follow_key(&mut self) {
+        let Some(index) = self.dialogs.iter().position(|(.., d)| matches!(d, Dialog::Key(..))) else { return };
+        let Dialog::Key(result, _) = &self.dialogs[index].3 else { return };
+        let Ok(result) = result.try_recv() else { return };
+        let Some((.., Dialog::Key(_, then))) = self.dialogs.remove(index) else { return };
+        self.show_dialog();
+        let window = self.window();
+        match (result, then) {
+            (Ok(()), Then::Record) => if self.recording.is_none() { self.start_recording() },
+            (Ok(()), Then::Encrypt(encryption, convert)) => self.use_encryption(encryption, convert),
+            (Ok(()), Then::ShowSaved) => if let Ok(key) = vault::find(&self.settings.encryption.key) {
+                self.show_recovery(&key);
+            },
+            (Ok(()), Then::Added(key)) => {
                 if self.settings.encryption.key.is_empty() {
                     self.pending_key = Some(key); // go on using it
                     self.encryption_edited();
                 }
-                "Added. Recordings made with this key can be opened now.".into()
+                window.set_encryption_note("Added. Recordings made with this key can be opened now.".into());
             }
-            Err(error) => error,
+            (Err(error), Then::Record) => self.message("Can't record encrypted", &error),
+            (Err(error), Then::Encrypt(..)) => self.message("Encryption was not changed", &error),
+            (Err(error), Then::ShowSaved | Then::Added(_)) => self.message("Can't get to the key", &error),
+        }
+    }
+
+    fn show_recovery(&self, key: &Key) {
+        if self.window().get_encryption_asking() {
+            self.window().set_encryption_key(key.recovery().into());
+        }
+    }
+
+    pub fn show_key(&mut self) {
+        let id = self.settings.encryption.key.clone();
+        self.wait_for_key(Then::ShowSaved, move || vault::find(&id).map(drop));
+    }
+
+    fn chosen_store(&self) -> Store {
+        if self.window().get_encryption_store() == 1 { Store::OnePassword } else { Store::System }
+    }
+
+    pub fn add_key(&mut self, text: &str) {
+        let Some(key) = Key::from_recovery(text) else {
+            return self.window().set_encryption_note("That is not a complete recovery key.".into());
         };
-        self.window().set_encryption_note(note.into());
+        let store = self.chosen_store();
+        self.wait_for_key(Then::Added(key.clone()), move || store.keep(&key));
     }
 
     pub fn encryption_closed(&mut self, confirmed: bool) {
@@ -1368,23 +1422,42 @@ impl App {
         if !confirmed {
             return;
         }
-        let on = window.get_encryption_choice();
-        let mut encryption = self.settings.encryption.clone();
-        encryption.on = on;
-        if on && encryption.key.is_empty() {
-            let Some(key) = pending else { return };
-            if let Err(error) = vault::store(&key) {
-                return self.message("Encryption is still off", &error);
+        let old = self.settings.encryption.clone();
+        let mut new = Encryption { on: window.get_encryption_choice(), store: self.chosen_store(), ..old.clone() };
+        if new.key.is_empty() {
+            match &pending {
+                Some(key) if new.on => new.key = key.id(),
+                _ => new.store = old.store, // there is nothing to keep yet
             }
-            encryption.key = key.id();
         }
-        if let Err(error) = encryption.prepare() {
-            return self.message("Encryption was not changed", &error);
+        let convert = window.get_encryption_convert();
+        if new.key.is_empty() || new == old {
+            return self.use_encryption(new, convert);
         }
-        self.settings.encryption = encryption;
+        let wanted = new.clone();
+        self.wait_for_key(Then::Encrypt(new, convert), move || {
+            if old.key.is_empty() || old.store != wanted.store {
+                let key = match pending {
+                    Some(key) if old.key.is_empty() => key,
+                    _ => vault::find(&wanted.key)?,
+                };
+                wanted.store.keep(&key)?;
+            }
+            wanted.prepare().map(drop)
+        });
+    }
+
+    fn use_encryption(&mut self, encryption: Encryption, convert: bool) {
+        let on = encryption.on;
+        let old = std::mem::replace(&mut self.settings.encryption, encryption);
         self.save_settings();
+        let new = &self.settings.encryption;
+        // Only now, so that a move that is cancelled can't lose the key.
+        if old.key == new.key && old.store != new.store && Settings::load().encryption == *new {
+            old.store.forget(&old.key);
+        }
         self.show_encryption();
-        if window.get_encryption_convert() {
+        if convert {
             let tracks = self.convertible(on);
             self.player.load(None);
             let title = if on { "Encrypting recordings" } else { "Decrypting recordings" };
@@ -1457,6 +1530,8 @@ impl App {
     pub fn keep_audio(&mut self, keep: bool) {
         if let Some(session) = self.session() {
             session.keep_audio = keep;
+            let item = session_item(session);
+            update_row(&self.session_model, self.current.unwrap(), item);
             self.save_soon();
             self.save_now();
         }
@@ -1489,6 +1564,7 @@ impl App {
             self.save_now();
         }
         self.show_playback();
+        self.follow_key();
         self.follow_conversion();
         if let Some((.., Dialog::Export(export))) = self.dialogs.front() {
             self.window().set_dialog_progress(export.progress());
@@ -1508,7 +1584,8 @@ fn session_item(session: &Session) -> SessionItem {
     let when = when.get(..16).unwrap_or(&when);
     SessionItem { title: session.title.as_str().into(),
         details: if cleanup::is_gone(session) { format!("{when} · audio deleted") }
-            else { format!("{when} · {}", format_time(session.length())) }.into() }
+            else { format!("{when} · {}", format_time(session.length())) }.into(),
+        kept: session.keep_audio && !cleanup::is_gone(session) }
 }
 
 /// Set a row only if it changed, to avoid needless redraws.

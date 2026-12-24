@@ -17,9 +17,25 @@ store="$(dirname "$0")/../secrets"; mkdir -p "$store"
 action="$1"; shift
 case "$1" in --label=*) shift;; esac
 file="$store/$(echo "$*" | tr ' /' '__')"
-if [ "$action" = store ]; then cat > "$file"; else cat "$file"; fi
+case "$action" in store) cat > "$file";; clear) rm "$file";; *) cat "$file";; esac
 SH
-chmod +x "$work/bin/pw-play" "$work/bin/gio" "$work/bin/secret-tool"
+# And for 1Password's command line tool.
+cat > "$work/bin/op" <<'PY'
+#!/usr/bin/python3
+import json, os, sys, time
+path = os.path.dirname(sys.argv[0]) + "/../one-password.json"
+items = json.load(open(path)) if os.path.exists(path) else []
+if sys.argv[1:] == ["item", "create", "-", "--format", "json"]:
+    items.append(json.load(sys.stdin))
+    json.dump(items, open(path, "w"))
+else:
+    assert sys.argv[1:3] + sys.argv[4:] == ["item", "get", "--format", "json", "--reveal"], sys.argv
+    found = [item for item in items if item["title"] == sys.argv[3]]
+    if not found:
+        sys.exit(f'[ERROR] 2026/12/24 12:00:00 "{sys.argv[3]}" isn\'t an item. Specify the item with its UUID, name, or domain.')
+    print(json.dumps(found[0]))
+PY
+chmod +x "$work/bin/pw-play" "$work/bin/gio" "$work/bin/secret-tool" "$work/bin/op"
 printf '{"library": "%s", "sources": [["app:discord", "Discord"]]}' "$work/library" \
     > "$work/config/pnp-recorder/settings.json"
 export PNP_BOT="$PWD/tests/fake-bot.py" PNP_TRANSCRIBE="$PWD/tests/fake-transcribe.py"
@@ -47,5 +63,10 @@ for path in glob.glob(sys.argv[1] + "/../trash/*"):
     assert open(path, "rb").read(8) == b"PNPAUD01", path
 # The stand-in for the bot doesn't encrypt, but the recorder does.
 assert (len(files(second + "/*.flac")), files(second + "/*.pnpa")) == (2, [sessions[1]["tracks"][0]["file"]])
+settings = json.load(open(sys.argv[1] + "/../config/pnp-recorder/settings.json"))["encryption"]
+items = json.load(open(sys.argv[1] + "/../one-password.json"))
+assert [item["title"] for item in items] == ["PnP Recorder audio key " + settings["key"]], settings
+assert settings["on"] and settings["store"] == "one_password", settings
+assert files(sys.argv[1] + "/../secrets/*") == [], "the key should have moved"
 print("click check passed")
 PY

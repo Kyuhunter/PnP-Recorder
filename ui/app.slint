@@ -15,7 +15,7 @@ export struct SourceItem {
     clipping: bool,
 }
 
-export struct SessionItem { title: string, details: string }
+export struct SessionItem { title: string, details: string, kept: bool }
 export struct TrackItem { name: string, default-name: string, color: color, volume: float, muted: bool }
 export struct MarkerItem { time: string, text: string, fraction: float }
 export struct Tick { fraction: float, label: string }
@@ -144,6 +144,7 @@ export component AppWindow inherits Window {
     in property <bool> encryption-on;
     in-out property <bool> encryption-asking;
     in-out property <bool> encryption-choice;
+    in-out property <int> encryption-store; // 0: the system's password store, 1: 1Password
     in property <string> encryption-key;
     in property <bool> encryption-key-new;
     in property <string> encryption-existing;
@@ -537,11 +538,24 @@ export component AppWindow inherits Window {
                                     font-weight: 600;
                                     color: i == root.current-session ? Palette.accent-foreground : Palette.foreground;
                                 }
-                                Text {
-                                    text: session.details;
-                                    overflow: elide;
-                                    font-size: 11px;
-                                    color: i == root.current-session ? Palette.accent-foreground : Palette.foreground;
+                                HorizontalLayout {
+                                    spacing: 4px;
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        min-width: 0px;
+                                        text: session.details;
+                                        overflow: elide;
+                                        font-size: 11px;
+                                        color: i == root.current-session ? Palette.accent-foreground : Palette.foreground;
+                                    }
+                                    if session.kept: Image {
+                                        width: 13px;
+                                        height: 13px;
+                                        source: @image-url("lock.svg");
+                                        colorize: i == root.current-session ? Palette.accent-foreground : Palette.foreground;
+                                        accessible-role: image;
+                                        accessible-label: "Audio is kept";
+                                    }
                                 }
                             }
                         }
@@ -810,6 +824,7 @@ export component AppWindow inherits Window {
 
     if root.encryption-asking: EncryptionDialog {
         on <=> root.encryption-choice;
+        store <=> root.encryption-store;
         key: root.encryption-key;
         key-new: root.encryption-key-new;
         existing: root.encryption-existing;

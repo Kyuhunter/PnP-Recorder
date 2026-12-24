@@ -6,6 +6,8 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use pnp_recorder::pipewire::command;
+use pnp_recorder::settings::Settings;
+use pnp_recorder::vault::{self, Key};
 use pnp_recorder::transcript::{Engine, Report, Request, allowed_host};
 use pnp_transcribe::client::Client;
 use pnp_transcribe::{local, run};
@@ -51,6 +53,8 @@ fn transcribe() -> Result<(), String> {
     let mut line = String::new();
     std::io::stdin().read_line(&mut line).map_err(|e| e.to_string())?;
     let request: Request = serde_json::from_str(&line).map_err(|_| "This program is started by PnP Recorder.")?;
+    vault::prefer(Settings::load().encryption.store);
+    request.audio_keys.iter().filter_map(|key| Key::from_recovery(key)).for_each(|key| vault::remember(&key));
     let language = request.language.trim();
     match &request.engine {
         Engine::Local { model } => {

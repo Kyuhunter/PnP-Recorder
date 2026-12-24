@@ -183,18 +183,22 @@ fn main() {
                 assert!(!ui.get_cleanup_asking() && ui.get_cleanup_summary() == "off");
                 ui.invoke_open_encryption();
                 assert_eq!((ui.get_encryption_key().as_str(), ui.get_encryption_existing().as_str()), ("", ""));
-                click(279.0, 232.0); // on
+                click(279.0, 192.0); // on
                 assert!(ui.get_encryption_choice() && ui.get_encryption_key_new());
                 assert_eq!(ui.get_encryption_key().len(), 69);
                 assert!(ui.get_encryption_existing().starts_with("Encrypt existing recordings too ("));
                 ui.set_encryption_convert(true);
                 shot("encryption");
                 ui.invoke_encryption_closed(true);
-                assert!(ui.get_encryption_on() && ui.get_encryption_key().is_empty());
-                assert_eq!(ui.get_dialog_title(), "Encrypting recordings");
+                assert_eq!(ui.get_dialog_title(), "Waiting for the key");
+                assert!(!ui.get_encryption_on() && ui.get_encryption_key().is_empty());
             }
             12 => {
-                assert_eq!(ui.get_dialog_title(), "");
+                assert!(ui.get_encryption_on() && ui.get_dialog_title().is_empty());
+                ui.invoke_open_encryption();
+                ui.set_encryption_store(1); // move the key to 1Password
+                shot("one-password");
+                ui.invoke_encryption_closed(true);
                 ui.set_tab(1);
                 assert_eq!(ui.get_transcript().row_data(0).unwrap().speaker, "Thorin");
                 app.borrow_mut().seek(0.0);
@@ -216,7 +220,12 @@ fn main() {
                 assert!(ui.get_cleanup_effect().starts_with("Saving this deletes the audio of 1 session now"));
                 ui.invoke_cleanup_closed(false);
                 assert_eq!((ui.get_cleanup_summary().as_str(), ui.get_audio_gone()), ("off", false));
+                assert!(!ui.get_sessions().row_data(0).unwrap().kept);
                 ui.invoke_keep_audio_toggled(true); // protects it
+                assert!(ui.get_sessions().row_data(0).unwrap().kept); // shows a lock
+                ui.set_tab(1);
+                shot("kept");
+                ui.set_tab(0);
                 ui.invoke_open_cleanup();
                 ui.set_cleanup_mode(2);
                 ui.set_cleanup_sessions(1);
@@ -225,6 +234,7 @@ fn main() {
                 ui.invoke_cleanup_closed(true);
                 assert!(!ui.get_audio_gone() && ui.get_cleanup_summary() == "all but the latest 1 per campaign");
                 ui.invoke_keep_audio_toggled(false);
+                assert!(!ui.get_sessions().row_data(0).unwrap().kept);
                 ui.invoke_open_cleanup();
                 ui.invoke_cleanup_closed(true);
                 assert!(ui.get_audio_gone() && ui.get_transcript().row_count() == 40);

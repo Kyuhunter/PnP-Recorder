@@ -21,7 +21,8 @@ Written in Rust and light on memory: about 25 MB while recording two sources.
 
 - Let old audio be deleted automatically: after some days, or when a campaign has more
   than a number of sessions. Notes and transcripts stay, and the audio goes to the trash.
-  This is off until you turn it on, and you can protect single sessions.
+  This is off until you turn it on, and you can protect single
+  sessions, which then show a lock in the list.
 - Encrypt the audio, so that copies of the files are useless without your key. Off by default.
 
 **Review**
@@ -126,8 +127,11 @@ programs, and existing ones can be converted, in both directions.
 
 - Only audio is encrypted (XChaCha20-Poly1305). Names, notes, markers, transcripts and the
   drawn waveforms can still be read.
-- The key is in your password store. Anyone using your unlocked account can listen.
-- **Save the recovery key outside your computer.** If you lose it and your password store,
+- The key is in your system's password store, where other programs may be able to read it while
+  the store is unlocked, or in 1Password, which asks you to approve. For 1Password, install its
+  command line tool `1password-cli` and turn on **Integrate with 1Password CLI** under
+  **Settings > Developer**.
+- **Save the recovery key outside your computer.** If you lose it and the stored key,
   nobody can restore the recordings. On another computer, add it with **Add a recovery key…**.
 - Exported files are not encrypted, and online transcription services get to hear the audio.
 - Converting deletes the plain originals, but they may survive in backups, in the trash or as

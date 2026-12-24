@@ -146,6 +146,9 @@ pub struct Request {
     pub language: String,
     /// A new key to remember for this service.
     pub key: Option<String>,
+    /// Keys for encrypted audio.
+    #[serde(default)]
+    pub audio_keys: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]

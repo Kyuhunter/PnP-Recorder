@@ -1,5 +1,5 @@
 //! Encrypts audio, so that a copy of a file is useless without the key. The key
-//! is kept in the password store.
+//! is kept in the password store or in 1Password.
 //!
 //! A file is a header (magic, key id, salt) and records of about a second, each
 //! with its length and a random nonce. Every record is authenticated along with
@@ -41,11 +41,13 @@ const ALPHABET: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 pub struct Encryption {
     pub on: bool,
     pub key: String,
+    pub store: Store,
 }
 
 impl Encryption {
     /// Get the key ready for new recordings, if they are to be encrypted.
     pub fn prepare(&self) -> Result<bool, String> {
+        prefer(self.store);
         if self.on {
             write_with(find(&self.key)?);
         }
@@ -136,38 +138,151 @@ pub fn writing_recovery() -> Option<String> {
     writing_key().ok().map(|key| key.recovery())
 }
 
+/// Where keys are kept.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum Store {
+    /// The system's password store, such as KWallet.
+    #[default]
+    System,
+    OnePassword,
+}
+
+/// The one to ask first.
+static PREFERRED: Mutex<Store> = Mutex::new(Store::System);
+
+pub fn prefer(store: Store) {
+    *PREFERRED.lock().unwrap() = store;
+}
+
+impl Store {
+    /// Get a key. None if it isn't there.
+    fn look_up(self, id: &str) -> Result<Option<Key>, String> {
+        let text = match self {
+            Self::System => {
+                let output = command("secret-tool").arg("lookup").args(attributes(id)).stdout(Stdio::piped()).output();
+                output.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default()
+            }
+            Self::OnePassword => {
+                match one_password(&["item", "get", &item_title(id), "--format", "json", "--reveal"], "") {
+                    Ok(json) => item_password(&json).unwrap_or_default(),
+                    Err(error) if error.contains("isn't an item") => return Ok(None),
+                    Err(error) => return Err(error),
+                }
+            }
+        };
+        Ok(Key::from_recovery(&text).filter(|key| key.id() == id))
+    }
+
+    /// Keep a key, and make sure that it's really there.
+    pub fn keep(self, key: &Key) -> Result<(), String> {
+        let id = key.id();
+        if self.look_up(&id)?.is_none() {
+            match self {
+                Self::System => {
+                    let mut child = command("secret-tool").args(["store", "--label=PnP Recorder audio encryption key"])
+                        .args(attributes(&id)).stdin(Stdio::piped()).spawn()
+                        .map_err(|e| format!("Can't run secret-tool: {e}"))?;
+                    let _ = child.stdin.take().unwrap().write_all(key.recovery().as_bytes());
+                    let _ = child.wait();
+                }
+                Self::OnePassword => {
+                    let item = serde_json::json!({ "title": item_title(&id), "category": "PASSWORD", "fields": [
+                        { "id": "password", "type": "CONCEALED", "purpose": "PASSWORD", "label": "password",
+                            "value": key.recovery() },
+                        { "id": "notesPlain", "type": "STRING", "purpose": "NOTES", "label": "notesPlain",
+                            "value": "Opens encrypted recordings of PnP Recorder. This is also the recovery key. \
+                                Don't delete or rename this item while you have such recordings." }] });
+                    one_password(&["item", "create", "-", "--format", "json"], &item.to_string())?;
+                }
+            }
+            if self.look_up(&id)?.as_ref() != Some(key) {
+                return Err("The key could not be saved.".into());
+            }
+        }
+        remember(key);
+        Ok(())
+    }
+
+    /// Remove a key that is kept elsewhere now. Items in 1Password are left to
+    /// their owner.
+    pub fn forget(self, id: &str) {
+        if self == Self::System {
+            let _ = command("secret-tool").arg("clear").args(attributes(id)).status();
+        }
+    }
+}
+
 fn attributes(id: &str) -> [&str; 6] {
     ["service", "pnp-recorder", "kind", "audio-key", "id", id]
 }
 
-fn look_up(id: &str) -> Option<Key> {
-    let output = command("secret-tool").arg("lookup").args(attributes(id)).stdout(Stdio::piped()).output().ok()?;
-    Key::from_recovery(&String::from_utf8_lossy(&output.stdout)).filter(|key| key.id() == id)
+fn item_title(id: &str) -> String {
+    format!("PnP Recorder audio key {id}")
 }
 
-/// Get a key from the password store, which may have to be unlocked first.
+fn item_password(json: &str) -> Option<String> {
+    let item: serde_json::Value = serde_json::from_str(json).ok()?;
+    let field = item["fields"].as_array()?.iter().find(|field| field["id"] == "password")?;
+    field["value"].as_str().map(Into::into)
+}
+
+/// Run 1Password's command line tool, which may ask for approval first.
+fn one_password(arguments: &[&str], input: &str) -> Result<String, String> {
+    let child = command("op").args(arguments).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
+    let mut child = child.map_err(|e| if e.kind() == ErrorKind::NotFound {
+        "1Password's command line tool is not installed. Install the package 1password-cli, then turn on \
+            “Integrate with 1Password CLI” in 1Password under Settings > Developer.".to_owned()
+    } else {
+        format!("Can't run op: {e}")
+    })?;
+    let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
+    let output = child.wait_with_output().map_err(|e| e.to_string())?;
+    if output.status.success() {
+        return Ok(String::from_utf8_lossy(&output.stdout).into());
+    }
+    let error = String::from_utf8_lossy(&output.stderr);
+    if error.contains("No accounts configured") {
+        return Err("1Password is not connected yet. Turn on “Integrate with 1Password CLI” in 1Password under \
+            Settings > Developer.".into());
+    }
+    Err(format!("1Password: {}", error.trim()))
+}
+
+/// Whether a key is at hand, so that `find` won't have to wait for anyone.
+pub fn is_ready(id: &str) -> bool {
+    KNOWN.lock().unwrap().keys.contains_key(id)
+}
+
+/// All keys at hand as text, to pass them on to a helper program.
+pub fn known_keys() -> Vec<String> {
+    KNOWN.lock().unwrap().keys.values().map(Key::recovery).collect()
+}
+
+/// Get a key from wherever it's kept, which may have to be unlocked first.
 pub fn find(id: &str) -> Result<Key, String> {
+    // One at a time, or people would be asked twice for the same key.
+    static ASKING: Mutex<()> = Mutex::new(());
+    let _asking = ASKING.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(key) = KNOWN.lock().unwrap().keys.get(id) {
         return Ok(key.clone());
     }
-    let key = look_up(id).ok_or("The key for encrypted audio is not in your password store, or the store is locked. \
-        If it's lost, add your recovery key under Encryption on the Record tab.")?;
+    let preferred = *PREFERRED.lock().unwrap();
+    let mut found = preferred.look_up(id);
+    if preferred == Store::OnePassword && !matches!(found, Ok(Some(_))) {
+        // Perhaps from before it was moved.
+        if let Ok(Some(key)) = Store::System.look_up(id) {
+            found = Ok(Some(key));
+        }
+    }
+    let key = found?.ok_or(match preferred {
+        Store::System => "The key for encrypted audio is not in your password store, or the store is locked. \
+            If it's lost, add your recovery key under Encryption on the Record tab.",
+        Store::OnePassword => "The key for encrypted audio is not in 1Password. \
+            If it's lost, add your recovery key under Encryption on the Record tab.",
+    })?;
     remember(&key);
     Ok(key)
-}
-
-/// Keep a key in the password store, and make sure that it's really there.
-pub fn store(key: &Key) -> Result<(), String> {
-    let id = key.id();
-    let mut child = command("secret-tool").args(["store", "--label=PnP Recorder audio encryption key"])
-        .args(attributes(&id)).stdin(Stdio::piped()).spawn().map_err(|e| format!("Can't run secret-tool: {e}"))?;
-    let _ = child.stdin.take().unwrap().write_all(key.recovery().as_bytes());
-    let _ = child.wait();
-    if look_up(&id).as_ref() != Some(key) {
-        return Err("The key could not be saved in your password store.".into());
-    }
-    remember(key);
-    Ok(())
 }
 
 // -- files --------------------------------------------------------------------

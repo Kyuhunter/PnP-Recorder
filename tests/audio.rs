@@ -216,6 +216,7 @@ fn a_key_that_is_missing_is_reported() {
     fs::write(&path, [b"PNPAUD01".as_slice(), &[9; 24], &[0; 100]].concat()).unwrap();
     let error = try_read(&path, 0, 10).unwrap_err();
     assert!(error.contains("recovery key"), "{error}");
+    assert!(!vault::is_ready(&"09".repeat(8)));
     fs::remove_file(path).unwrap();
 }
 
