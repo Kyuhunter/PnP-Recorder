@@ -1,4 +1,4 @@
-import { Button, ComboBox, LineEdit, Palette, ScrollView } from "std-widgets.slint";
+import { Button, ComboBox, LineEdit, ListView, Palette, ScrollView } from "std-widgets.slint";
 import { Choice } from "choice.slint";
 
 component Heading inherits Text {
@@ -39,6 +39,8 @@ component Service inherits VerticalLayout {
     in-out property <string> model;
     in-out property <string> key;
     in property <bool> saved;
+    in property <[string]> models; // to choose from
+    in property <string> models-status;
     in property <bool> saving;
     callback selected(int);
     callback changed;
@@ -62,10 +64,6 @@ component Service inherits VerticalLayout {
             edited => { root.changed(); }
         }
     }
-    Setting {
-        name: "Model";
-        LineEdit { horizontal-stretch: 1; text <=> root.model; edited => { root.changed(); } }
-    }
     if !root.url.starts-with("http://"): Setting {
         name: "API key";
         LineEdit {
@@ -77,6 +75,52 @@ component Service inherits VerticalLayout {
             accepted => { if (root.key != "") { root.save-key(); } }
         }
         Button { text: "Save key"; enabled: root.key != "" && !root.saving; clicked => { root.save-key(); } }
+    }
+    Setting {
+        name: "Model";
+        LineEdit {
+            horizontal-stretch: 1;
+            text <=> root.model;
+            placeholder-text: "Choose one below, or enter a name";
+            edited => { root.changed(); }
+        }
+    }
+    if root.model == "" && root.models-status != "": Setting {
+        Hint { horizontal-stretch: 1; text: root.models-status; }
+    }
+    if root.model == "" && root.models.length > 0: Setting {
+        Rectangle {
+            horizontal-stretch: 1;
+            height: min(root.models.length, 7) * 28px + 2px;
+            border-width: 1px;
+            border-color: Palette.border;
+            border-radius: 4px;
+            ListView {
+                x: 1px;
+                y: 1px;
+                width: parent.width - 2px;
+                height: parent.height - 2px;
+                for name in root.models: Rectangle {
+                    height: 28px;
+                    background: area.has-hover ? Palette.foreground.transparentize(90%) : transparent;
+                    accessible-role: button;
+                    accessible-label: name;
+                    accessible-action-default => { area.clicked(); }
+                    area := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.model = name; root.changed(); }
+                    }
+                    Text {
+                        x: 10px;
+                        width: parent.width - 20px;
+                        text: name;
+                        color: Palette.foreground;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -99,12 +143,16 @@ export component SettingsPage inherits ScrollView {
     in-out property <string> model;
     in-out property <string> key;
     in property <bool> key-saved;
+    in property <[string]> models;
+    in property <string> models-status;
     in property <[string]> summary-services;
     in-out property <int> summary-service;
     in-out property <string> summary-url;
     in-out property <string> summary-model;
     in-out property <string> summary-key;
     in property <bool> summary-key-saved;
+    in property <[string]> summary-models;
+    in property <string> summary-models-status;
     in property <bool> saving-key;
     callback choose-folder;
     callback open-encryption;
@@ -193,6 +241,8 @@ export component SettingsPage inherits ScrollView {
                     model <=> root.model;
                     key <=> root.key;
                     saved: root.key-saved;
+                    models: root.models;
+                    models-status: root.models-status;
                     saving: root.saving-key;
                     selected(i) => { root.service-selected(i); }
                     changed => { root.changed(); }
@@ -216,6 +266,8 @@ export component SettingsPage inherits ScrollView {
                     model <=> root.summary-model;
                     key <=> root.summary-key;
                     saved: root.summary-key-saved;
+                    models: root.summary-models;
+                    models-status: root.summary-models-status;
                     saving: root.saving-key;
                     selected(i) => { root.summary-service-selected(i); }
                     changed => { root.changed(); }

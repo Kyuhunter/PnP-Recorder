@@ -10,7 +10,7 @@ use pnp_recorder::vault::{self, Key};
 use pnp_recorder::transcript::{Engine, Report, Request, allowed_host};
 use pnp_recorder::summary;
 use pnp_transcribe::client::Client;
-use pnp_transcribe::{chat, local, run};
+use pnp_transcribe::{chat, local, models, run};
 
 fn report(report: &Report) {
     let mut out = std::io::stdout().lock();
@@ -65,10 +65,21 @@ fn transcribe() -> Result<(), String> {
     }
 }
 
+/// Print the models of a service as JSON: `models speech <url>` or `models text <url>`.
+fn list_models(kind: &str, url: &str) {
+    let models = allowed_host(url).ok_or("The address must start with https://.".to_owned())
+        .and_then(|host| models::list(url, service_key::load(host).as_deref(), kind == "speech"));
+    println!("{}", serde_json::to_string(&models).unwrap());
+}
+
 fn main() {
     // SAFETY: called before any other thread exists. One heap instead of one per
     // thread keeps memory use down.
     unsafe { libc::mallopt(libc::M_ARENA_MAX, 1) };
+    let arguments: Vec<_> = std::env::args().skip(1).collect();
+    if let [command, kind, url] = &arguments[..] && command == "models" {
+        return list_models(kind, url);
+    }
     report(&match transcribe() {
         Ok(()) => Report::Finished,
         Err(text) => Report::Failed { text },

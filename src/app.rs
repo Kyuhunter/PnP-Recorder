@@ -85,6 +85,8 @@ enum KeyNews {
     /// Whether there are keys for transcriptions and summaries, at these addresses.
     Found([String; 2], [bool; 2]),
     Saved(Result<(), String>),
+    /// The models for transcriptions (0) or summaries (1) at an address.
+    Models(usize, String, Result<Vec<String>, String>),
 }
 
 enum Then {
@@ -135,6 +137,8 @@ pub struct App {
     notes_error: String,
     /// News about keys for services, and the hosts they are about.
     keys: (Sender<KeyNews>, Receiver<KeyNews>),
+    /// The addresses whose models are shown or on their way, for transcriptions and summaries.
+    listed: [Option<String>; 2],
     /// The key that is shown in the dialog about encryption.
     pending_key: Option<Key>,
 
@@ -182,6 +186,7 @@ impl App {
             summary: None,
             notes_error: String::new(),
             keys: channel(),
+            listed: [None, None],
             pending_key: None,
             dialogs: Default::default(),
             picked: channel(),
@@ -924,7 +929,55 @@ impl App {
         self.settings.summary.url = window.get_summary_url().trim().into();
         self.settings.summary.model = window.get_summary_model().trim().into();
         self.save_settings();
+        for (i, url) in self.service_urls().iter().enumerate() {
+            if self.listed[i].as_ref().is_some_and(|listed| listed != url) {
+                self.listed[i] = None;
+                self.show_models(i, &[], "");
+            }
+        }
         self.look_for_keys();
+    }
+
+    pub fn settings_opened(&mut self) {
+        self.listed = [None, None]; // there may be new ones
+        self.look_for_keys();
+    }
+
+    fn show_models(&self, i: usize, models: &[String], status: &str) {
+        let window = self.window();
+        let models: Vec<SharedString> = models.iter().map(Into::into).collect();
+        let models = ModelRc::new(VecModel::from(models));
+        if i == 0 {
+            window.set_service_models(models);
+            window.set_service_models_status(status.into());
+        } else {
+            window.set_summary_models(models);
+            window.set_summary_models_status(status.into());
+        }
+    }
+
+    /// Where no model is entered, find out which ones there are.
+    fn look_for_models(&mut self, has_key: [bool; 2]) {
+        let missing = [self.settings.transcribe.online && self.settings.transcribe.online_model.is_empty(),
+            self.settings.summary.model.is_empty()];
+        for (i, url) in self.service_urls().into_iter().enumerate() {
+            if !missing[i] || self.listed[i].as_ref() == Some(&url) {
+                continue;
+            }
+            if transcript::allowed_host(&url).is_none() {
+                self.show_models(i, &[], "Enter an address that starts with https:// to see the available models.");
+            } else if !has_key[i] && url.starts_with("https") {
+                self.show_models(i, &[], "Save an API key to see the available models.");
+            } else {
+                self.show_models(i, &[], "Looking for models…");
+                self.listed[i] = Some(url.clone());
+                let sender = self.keys.0.clone();
+                thread::spawn(move || {
+                    let models = transcript::list_models(&url, i == 0);
+                    sender.send(KeyNews::Models(i, url, models))
+                });
+            }
+        }
     }
 
     pub fn select_service(&mut self, index: usize) {
@@ -978,15 +1031,23 @@ impl App {
                 KeyNews::Found(urls, found) if urls == self.service_urls() => {
                     self.window().set_service_key_saved(found[0]);
                     self.window().set_summary_key_saved(found[1]);
+                    self.look_for_models(found);
                 }
                 KeyNews::Found(..) => {} // has been changed again
                 KeyNews::Saved(result) => {
                     self.window().set_saving_key(false);
+                    self.listed = [None, None];
                     self.look_for_keys();
                     if let Err(error) = result {
                         self.message("Can't save the key", &error);
                     }
                 }
+                KeyNews::Models(i, url, models) if self.listed[i].as_ref() == Some(&url) => match models {
+                    Ok(models) if models.is_empty() => self.show_models(i, &[], "The service has no models."),
+                    Ok(models) => self.show_models(i, &models, ""),
+                    Err(error) => self.show_models(i, &[], &error),
+                },
+                KeyNews::Models(..) => {}
             }
         }
     }
@@ -2094,7 +2155,7 @@ fn connect(window: &AppWindow, app: &Shared) {
     on!(on_summary_service_selected, |app, index| app.select_summary_service(index as usize));
     on!(on_keep_summary_texts, |app| app.keep_summary_texts());
     on!(on_summary_closed, |app, confirmed| app.summary_closed(confirmed));
-    on!(on_settings_opened, |app| app.look_for_keys());
+    on!(on_settings_opened, |app| app.settings_opened());
     on!(on_settings_changed, |app| app.settings_changed());
     on!(on_save_service_key, |app| app.save_key(false));
     on!(on_save_summary_key, |app| app.save_key(true));

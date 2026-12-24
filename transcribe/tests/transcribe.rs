@@ -218,7 +218,7 @@ fn answers(texts: &'static [&'static str]) -> (String, std::sync::mpsc::Receiver
         while !head.ends_with("\r\n\r\n") {
             if input.read_line(&mut head).unwrap() == 0 { return }
         }
-        let length = head.to_lowercase().split("content-length: ").nth(1).unwrap().lines().next().unwrap().parse().unwrap();
+        let length = head.to_lowercase().split("content-length: ").nth(1).map_or(0, |rest| rest.lines().next().unwrap().parse().unwrap());
         let mut body = vec![0; length];
         input.read_exact(&mut body).unwrap();
         write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len()).unwrap();
@@ -284,4 +284,26 @@ fn mistral_gets_what_it_understands() {
     assert!(request.contains("name=\"timestamp_granularities\"\r\n\r\nsegment\r\n"), "{request}");
     assert!(request.contains("name=\"language\"\r\n\r\nde\r\n") && !request.contains("response_format"), "{request}");
     assert_eq!(client.transcribe(b"RIFF").unwrap()[0].text, "One."); // the text isn't lost without segments
+}
+
+#[test]
+fn models_that_fit_are_listed() {
+    use pnp_transcribe::models::list;
+    const OPENAI: &str = r#"{"data": [{"id": "gpt-old", "created": 1}, {"id": "gpt-new", "created": 9}, {"id": "gpt-transcribe", "created": 5},
+        {"id": "text-embedding-x", "created": 6}, {"id": "whisper-off", "created": 7, "active": false}]}"#;
+    const MISTRAL: &str = r#"{"data": [{"id": "large", "capabilities": {"completion_chat": true, "audio_transcription": false}},
+        {"id": "scribe", "capabilities": {"completion_chat": false, "audio_transcription": true}}, {"id": "large", "capabilities": {"completion_chat": true}},
+        {"id": "gone", "deprecation": "2026-01-01", "capabilities": {"completion_chat": true}}]}"#;
+    let (url, seen) = answers(&[OPENAI, OPENAI, MISTRAL, MISTRAL, r#"{"data": [{"id": "claude-x"}]}"#, r#"{"data": [{"id": "my-model"}]}"#, "{}"]);
+    assert_eq!(list(&url, Some("k"), true).unwrap(), ["gpt-transcribe"]);
+    let head = seen.recv().unwrap().to_lowercase();
+    assert!(head.starts_with("get /models http") && head.contains("authorization: bearer k\r\n"), "{head}");
+    assert_eq!(list(&url, Some("k"), false).unwrap(), ["gpt-new", "gpt-old"]);
+    assert_eq!(list(&url, Some("k"), true).unwrap(), ["scribe"]);
+    assert_eq!(list(&url, Some("k"), false).unwrap(), ["large"]);
+    assert_eq!(list(&format!("{url}/anthropic/v1"), Some("k"), false).unwrap(), ["claude-x"]);
+    let head = seen.iter().nth(3).unwrap().to_lowercase();
+    assert!(head.starts_with("get /anthropic/v1/models?limit=1000 ") && head.contains("anthropic-version: "), "{head}");
+    assert_eq!(list(&url, None, true).unwrap(), ["my-model"]); // nothing looks right, so all of them
+    assert!(list(&url, None, true).is_err());
 }

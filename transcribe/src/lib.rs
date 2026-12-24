@@ -4,6 +4,7 @@
 pub mod chat;
 pub mod client;
 pub mod local;
+pub mod models;
 pub mod speech;
 
 use std::collections::HashMap;

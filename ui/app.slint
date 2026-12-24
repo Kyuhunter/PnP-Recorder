@@ -163,6 +163,10 @@ export component AppWindow inherits Window {
     callback save-summary-key;
     in property <string> transcribe-how;
     in property <bool> service-key-saved;
+    in property <[string]> service-models;
+    in property <string> service-models-status;
+    in property <[string]> summary-models;
+    in property <string> summary-models-status;
     in property <bool> saving-key;
     callback save-service-key;
     callback settings-opened;
@@ -577,6 +581,10 @@ export component AppWindow inherits Window {
                 model <=> root.online-model;
                 key <=> root.service-key;
                 key-saved: root.service-key-saved;
+                models: root.service-models;
+                models-status: root.service-models-status;
+                summary-models: root.summary-models;
+                summary-models-status: root.summary-models-status;
                 summary-services: root.summary-services;
                 summary-service <=> root.summary-service;
                 summary-url <=> root.summary-url;

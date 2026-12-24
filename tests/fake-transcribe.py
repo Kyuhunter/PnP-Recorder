@@ -2,6 +2,10 @@
 """Stands in for pnp-transcribe in tests/clicks.sh."""
 import json, os, sys, time
 
+if sys.argv[1:2] == ["models"]:
+    assert sys.argv[2:] == ["speech", "https://api.groq.com/openai/v1"], sys.argv
+    print(json.dumps({"Ok": [f"whisper-{i}" for i in range(12)]}))
+    sys.exit()
 request = json.loads(sys.stdin.readline())
 if request["summary"]:
     asked = request["summary"]["user"]

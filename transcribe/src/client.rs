@@ -98,16 +98,25 @@ impl Client {
     }
 }
 
-/// Send a request, again if necessary, and return the JSON that comes back.
 pub fn post(agent: &ureq::Agent, url: &str, headers: &[(&str, &str)], body: &[u8], attempts: u32) -> Result<Value, String> {
+    request(headers, attempts, || agent.post(url), |request| request.send(body))
+}
+
+pub fn get(agent: &ureq::Agent, url: &str, headers: &[(&str, &str)]) -> Result<Value, String> {
+    request(headers, 1, || agent.get(url), |request| request.call())
+}
+
+/// Send a request, again if necessary, and return the JSON that comes back.
+fn request<B>(headers: &[(&str, &str)], attempts: u32, new: impl Fn() -> ureq::RequestBuilder<B>,
+    send: impl Fn(ureq::RequestBuilder<B>) -> Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<Value, String> {
     let mut attempt = 0;
     loop {
         attempt += 1;
-        let mut request = agent.post(url).header("User-Agent", "pnp-transcribe");
+        let mut request = new().header("User-Agent", "pnp-transcribe");
         for (name, value) in headers {
             request = request.header(*name, *value);
         }
-        let (error, wait) = match request.send(body) {
+        let (error, wait) = match send(request) {
             Ok(mut answer) => {
                 let status = answer.status().as_u16();
                 let wait = answer.headers().get("retry-after").and_then(|v| v.to_str().ok()?.parse::<f64>().ok());

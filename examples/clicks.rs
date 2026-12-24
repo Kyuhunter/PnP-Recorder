@@ -245,6 +245,8 @@ fn main() {
                 click(1053.0, 20.0); // the gear on the far right
                 assert_eq!(ui.get_tab(), 2);
                 shot("settings");
+                ui.set_online_model("".into());
+                ui.invoke_settings_changed();
                 click(735.0, 176.0); // the button for automatic deletion
                 assert!(ui.get_cleanup_asking());
                 click(299.0, 341.0); // the last choice
@@ -267,6 +269,15 @@ fn main() {
             }
             12 => {
                 assert!(ui.get_encryption_on() && ui.get_dialog_title().is_empty());
+                assert_eq!((ui.get_service_models().row_count(), ui.get_service_models_status().as_str()), (12, ""));
+                assert_eq!(ui.get_summary_models().row_count(), 0); // a model is entered there
+                ui.invoke_open_settings();
+                shot("models-top");
+                send(WindowEvent::PointerScrolled { position: slint::LogicalPosition::new(900.0, 400.0), delta_x: 0.0, delta_y: -300.0 });
+                shot("models");
+                click(400.0, 439.0); // one of them
+                assert!(ui.get_online_model().starts_with("whisper-"), "{}", ui.get_online_model());
+                shot("model-chosen");
                 ui.invoke_open_encryption();
                 ui.set_encryption_store(1); // move the key to 1Password
                 shot("one-password");

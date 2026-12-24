@@ -98,7 +98,7 @@ The bot also works without the recorder's window:
 
 On the Review tab, open **Transcript** and click **Transcribe…**. Every track is transcribed on its own, so
 the transcript shows who said what. Click a line to hear it. Muted tracks are left out.
-Choose the model, the service and the language in the settings. The language is German at first.
+Choose the model, the service and the language in the settings. Empty the **Model** field to see which models a service has. The language is German at first.
 
 **On this computer:** the audio stays with you. Install the speech engine
 ([whisper.cpp](https://github.com/ggml-org/whisper.cpp)) once:

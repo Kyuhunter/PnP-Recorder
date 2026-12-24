@@ -3,7 +3,7 @@
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::thread;
 
@@ -176,12 +176,23 @@ pub struct Job {
     reports: Receiver<Report>,
 }
 
+fn helper() -> Command {
+    let beside = std::env::current_exe().ok().map(|path| path.with_file_name("pnp-transcribe"));
+    let program = std::env::var_os("PNP_TRANSCRIBE").map(PathBuf::from)
+        .or_else(|| beside.filter(|path| path.exists())).unwrap_or("pnp-transcribe".into());
+    command(&program.to_string_lossy())
+}
+
+/// Ask a service which models it has, for speech or for texts. This takes a moment.
+pub fn list_models(url: &str, speech: bool) -> Result<Vec<String>, String> {
+    let output = helper().args(["models", if speech { "speech" } else { "text" }, url]).stdout(Stdio::piped()).output()
+        .map_err(|e| format!("pnp-transcribe could not be started: {e}"))?;
+    serde_json::from_slice(&output.stdout).unwrap_or(Err("The program stopped unexpectedly.".into()))
+}
+
 impl Job {
     pub fn start(request: &Request) -> std::io::Result<Self> {
-        let beside = std::env::current_exe().ok().map(|path| path.with_file_name("pnp-transcribe"));
-        let program = std::env::var_os("PNP_TRANSCRIBE").map(PathBuf::from)
-            .or_else(|| beside.filter(|path| path.exists())).unwrap_or("pnp-transcribe".into());
-        let mut child = command(&program.to_string_lossy()).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
+        let mut child = helper().stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
         let (mut input, output) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
         let child = Running(child);
         writeln!(input, "{}", serde_json::to_string(request)?)?;
