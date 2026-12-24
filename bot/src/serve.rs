@@ -6,6 +6,7 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use pnp_recorder::bot::{Order, Report, VoiceChannel, clock};
+use pnp_recorder::vault::{self, Key};
 
 use crate::record::{Players, nicknames, person_name};
 use crate::{Bot, BotEvent};
@@ -57,11 +58,15 @@ pub fn run(bot: &mut Bot, own: Option<u64>, rename: &dyn Fn(u64, Option<String>)
             return Ok(());
         }
         match order {
-            Ok(Order::Record { channel, folder, started }) => {
+            Ok(Order::Record { channel, folder, started, key }) => {
+                let encrypted = key.is_some();
+                if let Some(key) = key.and_then(|key| Key::from_recovery(&key)) {
+                    vault::write_with(key);
+                }
                 let now = Instant::now();
                 let started = now.checked_sub(Duration::from_secs_f64((clock() - started).max(0.0))).unwrap_or(now);
                 let guild = bot.channels.get(&channel).map_or(0, |c| c.guild);
-                call = Some(Call { players: Players::new(&folder, started), folder, guild, nickname: None });
+                call = Some(Call { players: Players::new(&folder, started, encrypted), folder, guild, nickname: None });
                 if let Err(text) = bot.join(channel) {
                     report(Report::Lost { text });
                 }

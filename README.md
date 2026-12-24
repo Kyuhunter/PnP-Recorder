@@ -22,6 +22,7 @@ Written in Rust and light on memory: about 25 MB while recording two sources.
 - Let old audio be deleted automatically: after some days, or when a campaign has more
   than a number of sessions. Notes and transcripts stay, and the audio goes to the trash.
   This is off until you turn it on, and you can protect single sessions.
+- Encrypt the audio, so that copies of the files are useless without your key. Off by default.
 
 **Review**
 - Zoomable waveforms, with volume and mute for each track.
@@ -118,6 +119,20 @@ kept in your password store.
 If a transcription is interrupted, start it again with the same settings and it
 continues where it stopped.
 
+## Encryption
+
+Click **Encryption** on the Record tab. New recordings then can't be played by other
+programs, and existing ones can be converted, in both directions.
+
+- Only audio is encrypted (XChaCha20-Poly1305). Names, notes, markers, transcripts and the
+  drawn waveforms can still be read.
+- The key is in your password store. Anyone using your unlocked account can listen.
+- **Save the recovery key outside your computer.** If you lose it and your password store,
+  nobody can restore the recordings. On another computer, add it with **Add a recovery key…**.
+- Exported files are not encrypted, and online transcription services get to hear the audio.
+- Converting deletes the plain originals, but they may survive in backups, in the trash or as
+  traces on the disk.
+
 ## Where things are
 
 Each session is a folder in `~/Music/PnP Sessions`, or wherever you choose:
@@ -125,6 +140,7 @@ Each session is a folder in `~/Music/PnP Sessions`, or wherever you choose:
 | File | Contents |
 |---|---|
 | `*.flac` | one track each, 48 kHz stereo |
+| `*.pnpa` | the same, encrypted |
 | `*.peaks` | data for drawing the waveforms |
 | `session.json` | title, campaign, notes, markers and mix |
 | `report.json` | the bot's log, with any lost audio |
@@ -140,6 +156,7 @@ Settings are in `~/.config/pnp-recorder/settings.json`.
 | `src/`, `ui/` | the recorder, with a [Slint](https://slint.dev) interface |
 | `bot/` | the bot, a separate program that the recorder starts when needed |
 | `transcribe/` | makes transcripts, also a separate program |
+| `src/vault.rs` | encryption and its file format |
 | `src/bot.rs`, `src/transcript.rs` | the messages between them |
 
     cargo test --profile quick --workspace   # includes calls on a simulated Discord

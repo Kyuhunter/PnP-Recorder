@@ -1,6 +1,6 @@
 //! Plays a session's tracks together with live volume, and exports mixes.
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -259,35 +259,41 @@ impl Export {
         if tracks.is_empty() {
             return Err("Every track is muted, so there is nothing to export.".into());
         }
-        let mut ffmpeg = command("ffmpeg");
-        ffmpeg.args(["-loglevel", "error", "-nostdin", "-y", "-progress", "pipe:1"]);
-        let mut graph = String::new();
-        for (i, track) in tracks.iter().enumerate() {
-            ffmpeg.arg("-i").arg(session.audio_path(track));
-            graph += &format!("[{i}:a]volume={:.3}[a{i}];", track.gain());
+        // Mixed here, because ffmpeg can't read encrypted tracks.
+        let mut readers = Vec::new();
+        for track in tracks {
+            readers.push((Reader::open(&session.audio_path(track), 0)?, track.gain()));
         }
-        (0..tracks.len()).for_each(|i| graph += &format!("[a{i}]"));
-        graph += &format!("amix=inputs={}:normalize=0,alimiter=limit=0.95:level=0[out]", tracks.len());
-        ffmpeg.args(["-filter_complex", &graph, "-map", "[out]", "-ar", "48000", "-metadata"])
+        let mut ffmpeg = command("ffmpeg");
+        ffmpeg.args(["-loglevel", "error", "-y", "-f", "f32le", "-ar", "48000", "-ac", "2", "-i", "pipe:0",
+            "-af", "alimiter=limit=0.95:level=0", "-ar", "48000", "-metadata"])
             .arg(format!("title={}", session.title)).args(codec).arg(target)
-            .stdout(Stdio::piped()).stderr(Stdio::piped());
+            .stdin(Stdio::piped()).stderr(Stdio::piped());
 
         let export = Self { progress: Arc::default(), cancelled: Arc::default(), result: Arc::default() };
         let (progress, cancelled, result) =
             (export.progress.clone(), export.cancelled.clone(), export.result.clone());
-        let (length, target) = (session.length().max(0.1), target.to_owned());
+        let (total, target) = ((session.length() * RATE as f64) as usize, target.to_owned());
         // Spawned on the thread that waits for it, since children end with their thread.
         thread::spawn(move || {
             let outcome = ffmpeg.spawn().map_err(|e| format!("Can't run ffmpeg: {e}")).and_then(|child| {
                 let mut child = Running(child);
-                for line in BufReader::new(child.0.stdout.take().unwrap()).lines().map_while(Result::ok) {
-                    if cancelled.load(Relaxed) {
-                        break;
+                let mut input = child.0.stdin.take().unwrap();
+                let (mut samples, mut bytes, mut done) = (Vec::new(), Vec::new(), 0);
+                while done < total && !cancelled.load(Relaxed) {
+                    let frames = (total - done).min(RATE / 2);
+                    samples.clear();
+                    samples.resize(frames * CHANNELS, 0.0);
+                    readers.iter_mut().for_each(|(reader, gain)| reader.mix_into(&mut samples, *gain));
+                    bytes.clear();
+                    bytes.extend(samples.iter().flat_map(|s: &f32| s.to_le_bytes()));
+                    if input.write_all(&bytes).is_err() {
+                        break; // ffmpeg says why
                     }
-                    if let Some(time) = line.strip_prefix("out_time_us=").and_then(|t| t.parse::<f64>().ok()) {
-                        progress.store(((time / 1e6 / length).clamp(0.0, 1.0) as f32).to_bits(), Relaxed);
-                    }
+                    done += frames;
+                    progress.store((done as f32 / total as f32).to_bits(), Relaxed);
                 }
+                drop(input);
                 if cancelled.load(Relaxed) {
                     drop(child);
                     let _ = std::fs::remove_file(&target);

@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use pnp_recorder::bot::track_file;
 use pnp_recorder::capture::TrackWriter;
+use pnp_recorder::settings::Settings;
 use pnp_recorder::session::{Recording, Track, discord_identity, format_time};
 use serde_json::json;
 
@@ -28,6 +29,7 @@ struct Player {
 pub struct Players {
     pub started: Instant,
     folder: PathBuf,
+    encrypted: bool,
     players: BTreeMap<u64, Player>,
     order: Vec<u64>,
     broken: BTreeSet<u64>, // whose files have failed
@@ -35,8 +37,8 @@ pub struct Players {
 }
 
 impl Players {
-    pub fn new(folder: &Path, started: Instant) -> Self {
-        Self { started, folder: folder.into(), players: BTreeMap::new(), order: Vec::new(),
+    pub fn new(folder: &Path, started: Instant, encrypted: bool) -> Self {
+        Self { started, folder: folder.into(), encrypted, players: BTreeMap::new(), order: Vec::new(),
             broken: BTreeSet::new(), events: Vec::new() }
     }
 
@@ -58,7 +60,7 @@ impl Players {
                 return Ok(None);
             }
             let name = person_name(bot, user);
-            let file = track_file(&self.folder, &name);
+            let file = track_file(&self.folder, &name, self.encrypted);
             let audio = self.folder.join(&file);
             let writer = TrackWriter::create(&audio, &audio.with_extension("peaks"), self.started)
                 .map_err(|e| format!("Can't save audio: {e}"))?;
@@ -144,6 +146,7 @@ pub fn person_name(bot: &Bot, user: u64) -> String {
 /// the bot's nickname.
 pub fn run(bot: &mut Bot, channel: u64, library: &Path, minutes: Option<f64>,
     rename: &dyn Fn(u64, Option<&str>) -> Result<(), String>, stop: &AtomicBool) -> Result<Option<PathBuf>, String> {
+    let encrypted = Settings::load().encryption.prepare()?;
     bot.join(channel)?;
     loop {
         match bot.next(Duration::from_millis(100)) {
@@ -158,7 +161,7 @@ pub fn run(bot: &mut Bot, channel: u64, library: &Path, minutes: Option<f64>,
     let (guild, name) = (bot.channels[&channel].guild, bot.channels[&channel].name.clone());
     let mut recording = Recording::start(library, &format!("Bot test – {name}"), None).map_err(|e| e.to_string())?;
     let folder = recording.session.folder.clone();
-    let mut players = Players::new(&folder, recording.started);
+    let mut players = Players::new(&folder, recording.started, encrypted);
     println!("{}", players.log(&format!("recording {} / {name}. Press Ctrl+C to stop.", bot.guilds[&guild])));
     let (nickname, recording_name) = nicknames(bot);
     let renamed = rename(guild, Some(&recording_name));

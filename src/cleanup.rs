@@ -69,7 +69,7 @@ impl Rule {
 pub fn audio(session: &Session) -> Vec<PathBuf> {
     session.tracks.iter().filter(|t| Path::new(&t.file).file_name() == Some(t.file.as_ref()))
         .map(|t| session.audio_path(t))
-        .filter(|path| path.extension().is_some_and(|e| e == "flac") && path.is_file()).collect()
+        .filter(|path| path.extension().is_some_and(|e| e == "flac" || e == crate::vault::EXTENSION) && path.is_file()).collect()
 }
 
 /// Whether a session once had audio, but doesn't any more.

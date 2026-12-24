@@ -1,0 +1,96 @@
+import { Button, CheckBox, LineEdit, Palette, TextEdit } from "std-widgets.slint";
+import { Choice } from "choice.slint";
+
+// Asks whether audio should be encrypted, and looks after the recovery key.
+export component EncryptionDialog inherits Rectangle {
+    in-out property <bool> on;
+    in property <string> key; // the recovery key, while it is shown
+    in property <bool> key-new; // it has never been shown before
+    in property <string> existing; // offers to convert existing recordings, or empty
+    in-out property <bool> convert;
+    in property <string> note; // about an added key
+    callback edited;
+    callback show-key;
+    callback add-key(string);
+    callback closed(bool);
+    property <bool> saved;
+    property <bool> adding;
+    background: #00000080;
+    TouchArea { }
+    FocusScope {
+        init => { self.focus(); }
+        key-pressed(event) => {
+            if (event.text == Key.Escape) { root.closed(false); }
+            accept
+        }
+        Rectangle {
+            width: min(600px, parent.width - 40px);
+            // Not centred, so that the choices stay put when the content below changes.
+            y: max(10px, (parent.height - 460px) / 2);
+            height: content.preferred-height;
+            background: Palette.background;
+            border-color: Palette.border;
+            border-width: 1px;
+            border-radius: 8px;
+            content := VerticalLayout {
+                padding: 20px;
+                spacing: 10px;
+                Text { text: "Encrypt recordings"; color: Palette.foreground; font-size: 17px; font-weight: 700; }
+                Choice {
+                    text: "Off – any program can play the audio files";
+                    chosen: !root.on;
+                    clicked => { root.on = false; root.edited(); }
+                }
+                Choice {
+                    text: "On – only this app can open the audio files";
+                    chosen: root.on;
+                    clicked => { root.on = true; root.edited(); }
+                }
+                Text {
+                    text: "This applies to audio only: names, notes, markers and transcripts can still be read. The key is in your password store, so anyone using your unlocked account can still listen. Exported files are not encrypted.";
+                    color: Palette.foreground;
+                    wrap: word-wrap;
+                }
+                if root.key != "": VerticalLayout {
+                    spacing: 6px;
+                    Text {
+                        text: "Your recovery key. Keep it somewhere safe outside this computer: without it and your password store, encrypted recordings are lost for good.";
+                        color: Palette.foreground;
+                        font-weight: 700;
+                        wrap: word-wrap;
+                    }
+                    shown := TextEdit { height: 62px; read-only: true; text: root.key; wrap: word-wrap; }
+                    HorizontalLayout {
+                        spacing: 12px;
+                        if root.key-new: CheckBox {
+                            text: "I have saved the recovery key";
+                            checked <=> root.saved;
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        Button { text: "Copy"; clicked => { shown.select-all(); shown.copy(); } }
+                    }
+                }
+                if root.existing != "": CheckBox { text: root.existing; checked <=> root.convert; }
+                if root.adding: HorizontalLayout {
+                    spacing: 8px;
+                    other := LineEdit { horizontal-stretch: 1; placeholder-text: "Recovery key"; }
+                    Button { text: "Add"; clicked => { root.add-key(other.text); } }
+                }
+                if root.note != "": Text { text: root.note; color: Palette.foreground; wrap: word-wrap; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    if root.on && root.key == "": Button { text: "Show recovery key"; clicked => { root.show-key(); } }
+                    if !root.adding: Button { text: "Add a recovery key…"; clicked => { root.adding = true; } }
+                    Rectangle { horizontal-stretch: 1; }
+                    Button {
+                        text: "Save";
+                        primary: true;
+                        enabled: !root.on || !root.key-new || root.saved;
+                        clicked => { root.closed(true); }
+                    }
+                    Button { text: "Cancel"; clicked => { root.closed(false); } }
+                }
+            }
+        }
+    }
+}

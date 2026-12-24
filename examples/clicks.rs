@@ -181,9 +181,32 @@ fn main() {
                 shot("cleanup");
                 press(Key::Escape.into());
                 assert!(!ui.get_cleanup_asking() && ui.get_cleanup_summary() == "off");
-                click(95.0, 580.0);
+                ui.invoke_open_encryption();
+                assert_eq!((ui.get_encryption_key().as_str(), ui.get_encryption_existing().as_str()), ("", ""));
+                click(279.0, 232.0); // on
+                assert!(ui.get_encryption_choice() && ui.get_encryption_key_new());
+                assert_eq!(ui.get_encryption_key().len(), 69);
+                assert!(ui.get_encryption_existing().starts_with("Encrypt existing recordings too ("));
+                ui.set_encryption_convert(true);
+                shot("encryption");
+                ui.invoke_encryption_closed(true);
+                assert!(ui.get_encryption_on() && ui.get_encryption_key().is_empty());
+                assert_eq!(ui.get_dialog_title(), "Encrypting recordings");
             }
             12 => {
+                assert_eq!(ui.get_dialog_title(), "");
+                ui.set_tab(1);
+                assert_eq!(ui.get_transcript().row_data(0).unwrap().speaker, "Thorin");
+                app.borrow_mut().seek(0.0);
+                app.borrow_mut().toggle_play();
+            }
+            13 => {
+                assert!(ui.get_playing() && app.borrow_mut().position() > 0.3); // an encrypted track
+                app.borrow_mut().toggle_play();
+                ui.set_tab(0);
+                click(95.0, 580.0);
+            }
+            14 => {
                 // Two sessions of this campaign now, one of them being recorded.
                 ui.invoke_open_cleanup();
                 assert_eq!(ui.get_cleanup_mode(), 0);
@@ -216,7 +239,7 @@ fn main() {
                 press(Key::Return.into());
                 send(WindowEvent::CloseRequested);
             }
-            13 => {
+            15 => {
                 println!("quitting while recording");
                 players.clear();
                 press(Key::Return.into());

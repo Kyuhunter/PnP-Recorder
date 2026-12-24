@@ -11,6 +11,8 @@ use symphonia::core::errors::Error;
 use symphonia::core::formats::{FormatReader, SeekMode, SeekTo, TrackType, probe::Hint};
 use symphonia::core::io::MediaSourceStream;
 
+use crate::vault::{self, SealedWriter};
+
 pub const RATE: usize = 48_000;
 pub const CHANNELS: usize = 2;
 /// Frames per block: 50 ms, which is also the waveform resolution.
@@ -187,16 +189,35 @@ fn partitions(residual: &[u32], block: usize, order: usize, partition_order: usi
         .map(move |i| &residual[(i * size).saturating_sub(order)..(i + 1) * size - order])
 }
 
+enum Output {
+    Plain(BufWriter<File>),
+    Encrypted(SealedWriter),
+}
+
+impl Output {
+    fn writer(&mut self) -> &mut dyn Write {
+        match self {
+            Self::Plain(file) => file,
+            Self::Encrypted(file) => file,
+        }
+    }
+}
+
 pub struct Encoder {
-    file: BufWriter<File>,
+    file: Output,
     blocks: u64,
 }
 
 impl Encoder {
+    /// The path's extension decides whether the file will be encrypted.
     pub fn create(path: &Path) -> io::Result<Self> {
-        let mut file = BufWriter::new(File::create(path)?);
-        file.write_all(&header(0))?; // length 0 means "unknown", valid after a crash
-        file.flush()?;
+        let mut file = if path.extension().is_some_and(|e| e == vault::EXTENSION) {
+            Output::Encrypted(SealedWriter::create(path)?)
+        } else {
+            Output::Plain(BufWriter::new(File::create(path)?))
+        };
+        file.writer().write_all(&header(0))?; // length 0 means "unknown", valid after a crash
+        file.writer().flush()?;
         Ok(Self { file, blocks: 0 })
     }
 
@@ -225,18 +246,24 @@ impl Encoder {
         second.write(&mut out);
         out.align();
         out.put(u32::from(crc16(&out.bytes)), 16);
-        self.file.write_all(&out.bytes)?;
+        self.file.writer().write_all(&out.bytes)?;
         self.blocks += 1;
         if self.blocks.is_multiple_of(FLUSH_EVERY) {
-            self.file.flush()?;
+            self.file.writer().flush()?;
         }
         Ok(())
     }
 
     pub fn finish(mut self) -> io::Result<()> {
-        self.file.seek(SeekFrom::Start(0))?;
-        self.file.write_all(&header(self.blocks * BLOCK as u64))?;
-        self.file.flush()
+        let header = header(self.blocks * BLOCK as u64);
+        match &mut self.file {
+            Output::Plain(file) => {
+                file.seek(SeekFrom::Start(0))?;
+                file.write_all(&header)?;
+                file.flush()
+            }
+            Output::Encrypted(file) => file.replace_first(&header),
+        }
     }
 }
 
@@ -283,8 +310,8 @@ pub struct Reader {
 impl Reader {
     pub fn open(path: &Path, start: u64) -> Result<Self, String> {
         let describe = |e: Error| format!("Can't read {}: {e}", path.display());
-        let file = File::open(path).map_err(|e| describe(e.into()))?;
-        let stream = MediaSourceStream::new(Box::new(file), Default::default());
+        let file = vault::open(path).map_err(|e| format!("Can't read {}: {e}", path.display()))?;
+        let stream = MediaSourceStream::new(file, Default::default());
         let mut hint = Hint::new();
         hint.with_extension("flac");
         let format = symphonia::default::get_probe()

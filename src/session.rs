@@ -219,8 +219,8 @@ impl Session {
         index
     }
 
-    fn add_track(&mut self, source: &Source) -> Track {
-        let file = format!("{:02}-{}.flac", self.tracks.len() + 1, slug(&source.name));
+    fn add_track(&mut self, source: &Source, extension: &str) -> Track {
+        let file = format!("{:02}-{}.{extension}", self.tracks.len() + 1, slug(&source.name));
         let track = Track { mic: source.kind == Kind::Mic, renamed: self.usual_name(&source.key, &source.name),
             ..Track::new(&source.name, file, source.key.clone()) };
         self.tracks.push(track.clone());
@@ -243,16 +243,23 @@ pub fn slug(name: &str) -> String {
     if slug.is_empty() { "track".into() } else { slug.into() }
 }
 
+/// The extension of new audio files.
+pub fn extension(encrypted: bool) -> &'static str {
+    if encrypted { crate::vault::EXTENSION } else { "flac" }
+}
+
 /// A session in progress. Sources can be added while it runs.
 pub struct Recording {
     pub session: Session,
     pub started: Instant,
+    /// Whether new tracks are encrypted. The key has to be ready.
+    pub encrypted: bool,
 }
 
 impl Recording {
     pub fn start(library: &Path, title: &str, campaign: Option<Campaign>) -> io::Result<Self> {
         let session = Session::create(library, title, campaign)?;
-        Ok(Self { session, started: Instant::now() })
+        Ok(Self { session, started: Instant::now(), encrypted: false })
     }
 
     pub fn elapsed(&self) -> f64 {
@@ -260,7 +267,7 @@ impl Recording {
     }
 
     pub fn add(&mut self, capture: &Capture) -> io::Result<()> {
-        let track = self.session.add_track(&capture.source);
+        let track = self.session.add_track(&capture.source, extension(self.encrypted));
         let (audio, peaks) = (self.session.audio_path(&track), self.session.peaks_path(&track));
         capture.start_writing(&audio, &peaks, self.started)?;
         self.session.save()

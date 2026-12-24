@@ -4061,10 +4061,12 @@ dependencies = [
 name = "pnp-recorder"
 version = "0.2.0"
 dependencies = [
+ "chacha20poly1305",
  "fontique",
  "libc",
  "serde",
  "serde_json",
+ "sha2",
  "slint",
  "slint-build",
  "symphonia",

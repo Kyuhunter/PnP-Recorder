@@ -25,6 +25,7 @@ use pnp_bot::speaker::Speaker;
 use pnp_bot::voice::Packet;
 use pnp_bot::{Bot, Config, record, serve};
 use pnp_recorder::bot::{Order, Report, clock};
+use pnp_recorder::vault::{self, Key};
 use pnp_recorder::capture::TrackWriter;
 use pnp_recorder::session::Session;
 use serde_json::{Value, json};
@@ -746,8 +747,11 @@ fn it_works_for_the_recorder() {
         let session = folder.0.join(format!("session {round}"));
         std::fs::create_dir(&session).unwrap();
         recorder.seen.clear();
+        // The second one is encrypted.
+        let key = (round == 1).then(|| Key::generate().recovery());
+        let files = ["bot-01-ben", "bot-02-ana"].map(|name| format!("{name}.{}", if round == 1 { "pnpa" } else { "flac" }));
         let begin = Instant::now();
-        recorder.orders.send(Order::Record { channel: CALL, folder: session.clone(), started: clock() - elapsed }).unwrap();
+        recorder.orders.send(Order::Record { channel: CALL, folder: session.clone(), started: clock() - elapsed, key: key.clone() }).unwrap();
         let (listener, signer, friends, transition) = server.take().unwrap();
         let mut call = Call::open(listener, signer, friends);
         call.transition = transition;
@@ -776,15 +780,21 @@ fn it_works_for_the_recorder() {
         assert_eq!(recorder.seen.last(), Some(&Report::Finished { errors: Vec::new() }));
         assert!(recorder.seen.contains(&Report::Connected));
         let tracks: Vec<_> = recorder.seen.iter().filter(|r| matches!(r, Report::Track { .. })).cloned().collect();
-        assert_eq!(tracks, [Report::Track { user: BEN, name: "Ben".into(), file: "bot-01-ben.flac".into(), own: false },
-            Report::Track { user: ANA, name: "Ana".into(), file: "bot-02-ana.flac".into(), own: true }]);
+        assert_eq!(tracks, [Report::Track { user: BEN, name: "Ben".into(), file: files[0].clone(), own: false },
+            Report::Track { user: ANA, name: "Ana".into(), file: files[1].clone(), own: true }]);
         let loud = |i: usize| recorder.seen.iter().any(|r|
             matches!(r, Report::Levels { levels } if levels.get(i).is_some_and(|l| (0.2..0.5).contains(l))));
         assert!(loud(0) && loud(1));
         let markers = recorder.seen.iter().filter(|r| matches!(r, Report::Moved { name, what, .. } if name == "Ben" && what == "left")).count();
         assert_eq!(markers, round);
-        for (file, frequency, when) in [("bot-01-ben.flac", 880.0, spoke), ("bot-02-ana.flac", 440.0, spoke + 0.5)] {
-            let samples = decode(&session.join(file));
+        for (file, frequency, when) in [(&files[0], 880.0, spoke), (&files[1], 440.0, spoke + 0.5)] {
+            let mut path = session.join(file);
+            if key.is_some() {
+                assert!(std::fs::read(&path).unwrap().starts_with(b"PNPAUD01"));
+                vault::convert(&path, &path.with_extension("flac")).unwrap();
+                path.set_extension("flac");
+            }
+            let samples = decode(&path);
             assert!((samples.len() as f64 / 48000.0 - duration).abs() < 0.06);
             let found = bursts(&samples);
             assert!(found.len() == 1 && (found[0].0 - when).abs() < 0.06, "{file}: {found:?}, not at {when}");

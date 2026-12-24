@@ -1,6 +1,7 @@
 import { Button, CheckBox, ComboBox, LineEdit, Palette, ScrollView, Slider, SpinBox, TextEdit } from "std-widgets.slint";
 import { Choice } from "choice.slint";
 import { CleanupDialog } from "cleanup.slint";
+import { EncryptionDialog } from "encryption.slint";
 import { LineItem, TranscribeDialog, TranscriptView } from "transcribe.slint";
 export { LineItem }
 
@@ -140,6 +141,19 @@ export component AppWindow inherits Window {
     callback toggle-recording;
     callback mark(string);
     callback choose-folder;
+    in property <bool> encryption-on;
+    in-out property <bool> encryption-asking;
+    in-out property <bool> encryption-choice;
+    in property <string> encryption-key;
+    in property <bool> encryption-key-new;
+    in property <string> encryption-existing;
+    in-out property <bool> encryption-convert;
+    in property <string> encryption-note;
+    callback open-encryption;
+    callback encryption-edited;
+    callback show-key;
+    callback add-key(string);
+    callback encryption-closed(bool);
     in property <string> cleanup-summary: "off";
     in-out property <bool> cleanup-asking;
     in-out property <int> cleanup-mode;
@@ -468,6 +482,10 @@ export component AppWindow inherits Window {
                         vertical-alignment: center;
                     }
                     Button {
+                        text: "Encryption: " + (root.encryption-on ? "on" : "off");
+                        clicked => { root.open-encryption(); }
+                    }
+                    Button {
                         text: "Automatic deletion: " + root.cleanup-summary;
                         clicked => { root.open-cleanup(); }
                     }
@@ -788,6 +806,19 @@ export component AppWindow inherits Window {
                 }
             }
         }
+    }
+
+    if root.encryption-asking: EncryptionDialog {
+        on <=> root.encryption-choice;
+        key: root.encryption-key;
+        key-new: root.encryption-key-new;
+        existing: root.encryption-existing;
+        convert <=> root.encryption-convert;
+        note: root.encryption-note;
+        edited => { root.encryption-edited(); }
+        show-key => { root.show-key(); }
+        add-key(text) => { root.add-key(text); }
+        closed(confirmed) => { root.encryption-closed(confirmed); keys.focus(); }
     }
 
     if root.cleanup-asking: CleanupDialog {

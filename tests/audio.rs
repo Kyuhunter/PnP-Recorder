@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use pnp_recorder::flac::{BLOCK, CHANNELS, Encoder, RATE, Reader};
-use pnp_recorder::player::Stretcher;
+use pnp_recorder::player::{Export, Stretcher};
+use pnp_recorder::session::{Session, Track};
+use pnp_recorder::vault::{self, Key};
 
 struct Folder(PathBuf);
 
@@ -133,4 +135,119 @@ fn changing_speed_keeps_pitch_and_level() {
         let consumed = position as f64 / (out.len() / 2) as f64;
         assert!((consumed - speed).abs() < 0.05, "ran at {consumed}, wanted {speed}");
     }
+}
+
+fn noise(blocks: usize) -> Vec<i16> {
+    let mut seed = 7u32;
+    (0..blocks * BLOCK * CHANNELS).map(|_| {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        (seed >> 20) as i16
+    }).collect()
+}
+
+fn encode_all(path: &Path, pcm: &[i16]) {
+    let mut encoder = Encoder::create(path).unwrap();
+    pcm.chunks(BLOCK * CHANNELS).for_each(|block| encoder.write(block).unwrap());
+    encoder.finish().unwrap();
+}
+
+fn try_read(path: &Path, start: usize, frames: usize) -> Result<Vec<i16>, String> {
+    let mut out = vec![0.0; frames * CHANNELS];
+    Reader::open(path, start as u64)?.mix_into(&mut out, 1.0);
+    Ok(out.iter().map(|s| (s * 32768.0).round() as i16).collect())
+}
+
+#[test]
+fn encrypted_audio_needs_the_key_and_is_otherwise_the_same() {
+    let folder = std::env::temp_dir().join(format!("pnp-vault-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&folder);
+    fs::create_dir_all(&folder).unwrap();
+    let key = Key::generate();
+    vault::write_with(key.clone());
+    let pcm = noise(100); // 5 seconds
+    let (plain, sealed) = (folder.join("a.flac"), folder.join("a.pnpa"));
+    encode_all(&plain, &pcm);
+    encode_all(&sealed, &pcm);
+    assert!(try_read(&sealed, 0, 100 * BLOCK).unwrap() == pcm);
+    for start in [1, 47_999, 48_000, 123_456] {
+        assert!(try_read(&sealed, start, 5000).unwrap() == pcm[start * CHANNELS..][..5000 * CHANNELS], "{start}");
+    }
+    let bytes = fs::read(&sealed).unwrap();
+    assert!(!bytes.windows(4).any(|w| w == b"fLaC"));
+    let ffmpeg = |path: &Path| Command::new("ffmpeg").args(["-v", "quiet", "-i"]).arg(path).args(["-f", "null", "-"])
+        .status().unwrap().success();
+    assert!(ffmpeg(&plain) && !ffmpeg(&sealed));
+
+    // A crash costs at most the last second.
+    fs::write(folder.join("cut.pnpa"), &bytes[..bytes.len() - 10]).unwrap();
+    assert!(try_read(&folder.join("cut.pnpa"), 0, 4 * 48_000).unwrap() == pcm[..4 * 48_000 * CHANNELS]);
+    let mut unfinished = Encoder::create(&folder.join("crash.pnpa")).unwrap();
+    pcm.chunks(BLOCK * CHANNELS).take(50).for_each(|block| unfinished.write(block).unwrap());
+    drop(unfinished);
+    assert!(try_read(&folder.join("crash.pnpa"), 0, 2 * 48_000).unwrap() == pcm[..2 * 48_000 * CHANNELS]);
+
+    // Changes are noticed.
+    let mut changed = bytes.clone();
+    changed[32 + 28 + 5] ^= 1; // in the first record
+    fs::write(folder.join("changed.pnpa"), changed).unwrap();
+    assert!(try_read(&folder.join("changed.pnpa"), 0, 10).is_err());
+
+    // Both ways, and existing files are never overwritten.
+    let (back, again) = (folder.join("back.flac"), folder.join("again.pnpa"));
+    vault::convert(&sealed, &back).unwrap();
+    assert!(fs::read(&back).unwrap() == fs::read(&plain).unwrap());
+    vault::convert(&plain, &again).unwrap();
+    assert!(try_read(&again, 0, 100 * BLOCK).unwrap() == pcm);
+    vault::convert(&plain, &again).unwrap(); // already there
+    fs::write(&back, "something else").unwrap();
+    assert!(vault::convert(&sealed, &back).is_err() && fs::read(&back).unwrap() == b"something else");
+
+    let text = key.recovery();
+    assert_eq!((text.len(), text.split('-').count()), (69, 14));
+    assert!(Key::from_recovery(&format!(" {} ", text.to_lowercase().replace('-', " "))) == Some(key));
+    let typo = if text.starts_with('A') { "B" } else { "A" }.to_owned() + &text[1..];
+    assert!(Key::from_recovery(&typo).is_none() && Key::from_recovery("").is_none());
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn a_key_that_is_missing_is_reported() {
+    let path = std::env::temp_dir().join(format!("pnp-nokey-{}.pnpa", std::process::id()));
+    fs::write(&path, [b"PNPAUD01".as_slice(), &[9; 24], &[0; 100]].concat()).unwrap();
+    let error = try_read(&path, 0, 10).unwrap_err();
+    assert!(error.contains("recovery key"), "{error}");
+    fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn exports_mix_plain_and_encrypted_tracks() {
+    let library = std::env::temp_dir().join(format!("pnp-export-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&library);
+    vault::write_with(Key::generate());
+    let mut session = Session::create(&library, "Mix", None).unwrap();
+    let tone = |pitch: f64| -> Vec<i16> {
+        (0..40 * BLOCK * CHANNELS).map(|i| (((i / 2) as f64 * pitch * std::f64::consts::TAU / 48000.0).sin() * 6000.0) as i16).collect()
+    };
+    let tracks = [("1.pnpa", tone(300.0), 1.0, false), ("2.flac", tone(500.0), 0.5, false), ("3.pnpa", tone(900.0), 1.0, true)];
+    for (file, pcm, volume, muted) in &tracks {
+        encode_all(&session.folder.join(file), pcm);
+        session.tracks.push(Track { volume: *volume, muted: *muted, ..Track::new("A", (*file).into(), String::new()) });
+    }
+    session.duration = Some(2.0);
+    let target = library.join("mix.flac");
+    let export = Export::start(&session, &target).unwrap();
+    let result = loop {
+        if let Some(result) = export.result() { break result }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    assert_eq!((result.as_str(), export.progress()), ("", 1.0));
+    let decoded = Command::new("ffmpeg").args(["-v", "error", "-i"]).arg(&target).args(["-f", "f32le", "-"]).output().unwrap().stdout;
+    let mix: Vec<f32> = decoded.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
+    assert_eq!(mix.len(), 40 * BLOCK * CHANNELS);
+    // The limiter may delay the sound a little, so compare levels, not samples.
+    let level = |samples: &mut dyn Iterator<Item = f64>| { let (sum, n) = samples.fold((0.0, 0), |(s, n), x| (s + x * x, n + 1)); (sum / f64::from(n)).sqrt() };
+    let expected = level(&mut tracks[0].1.iter().zip(&tracks[1].1).map(|(a, b)| (f64::from(*a) + f64::from(*b) / 2.0) / 32768.0));
+    let actual = level(&mut mix.iter().map(|s| f64::from(*s)));
+    assert!((actual / expected - 1.0).abs() < 0.02, "{actual} instead of {expected}");
+    fs::remove_dir_all(library).unwrap();
 }

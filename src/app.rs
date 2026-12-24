@@ -19,6 +19,7 @@ use crate::player::{Export, Player, codec};
 use crate::settings::{Settings, default_library, home};
 use crate::session::{Campaign, OWN, Recording, Session, Track, discord_identity, format_time};
 use crate::transcript::{self, Choices, Job, LOCAL_MODELS, Request, SERVICES, Transcript};
+use crate::vault::{self, Conversion, Key};
 use crate::waveform::{COLORS, LANE_HEIGHT, View, loudness};
 
 slint::include_modules!();
@@ -66,6 +67,7 @@ enum Dialog {
     Trash,
     Replace(PathBuf),
     Export(Export),
+    Convert(Conversion),
 }
 
 /// Answers from the system's file dialogs, which run beside the app.
@@ -101,6 +103,8 @@ pub struct App {
     /// When each line of the shown transcript starts.
     lines: Vec<f64>,
     job: Option<Job>,
+    /// The key that is shown in the dialog about encryption.
+    pending_key: Option<Key>,
 
     dialogs: std::collections::VecDeque<(String, String, String, Dialog)>,
     picked: (Sender<Picked>, Receiver<Picked>),
@@ -143,6 +147,7 @@ impl App {
             renamed: BTreeMap::new(),
             lines: Vec::new(),
             job: None,
+            pending_key: None,
             dialogs: Default::default(),
             picked: channel(),
             picking: Default::default(),
@@ -179,6 +184,9 @@ impl App {
             app.set_bot(true);
         }
         app.show_rule();
+        app.show_encryption();
+        let encryption = app.settings.encryption.clone();
+        thread::spawn(move || encryption.prepare()); // may ask to unlock the password store
         app.clean_up();
         app.reload(None);
         app.tick();
@@ -420,7 +428,8 @@ impl App {
             self.bot.asked = true;
             self.bot.status = "joining the call…".into();
             link.send(&Order::Record { channel: self.bot.channels[channel].id,
-                folder: recording.session.folder.clone(), started: clock() - recording.elapsed() });
+                folder: recording.session.folder.clone(), started: clock() - recording.elapsed(),
+                key: if recording.encrypted { vault::writing_recovery() } else { None } });
         }
         self.show_bot();
     }
@@ -609,7 +618,12 @@ impl App {
 
     fn start_recording(&mut self) {
         let title = self.window().get_new_title();
+        let encrypted = match self.settings.encryption.prepare() {
+            Ok(encrypted) => encrypted,
+            Err(error) => return self.message("Can't record encrypted", &error),
+        };
         let result = Recording::start(&self.library, title.trim(), self.next_session()).and_then(|mut recording| {
+            recording.encrypted = encrypted;
             for capture in self.rows.iter().filter_map(|row| row.capture.as_ref()) {
                 if let Err(error) = recording.add(capture) {
                     let _ = recording.stop(self.rows.iter().filter_map(|row| row.capture.as_ref()));
@@ -1085,7 +1099,11 @@ impl App {
         let empty = String::new();
         let (title, text, action, progress) = match self.dialogs.front() {
             Some((title, text, action, dialog)) => (title, text, action,
-                if let Dialog::Export(export) = dialog { export.progress() } else { -1.0 }),
+                match dialog {
+                    Dialog::Export(export) => export.progress(),
+                    Dialog::Convert(conversion) => conversion.progress(),
+                    _ => -1.0,
+                }),
             None => (&empty, &empty, &empty, -1.0),
         };
         window.set_dialog_title(title.into());
@@ -1100,6 +1118,9 @@ impl App {
     }
 
     pub fn dialog_closed(&mut self, confirmed: bool) {
+        if let Some((.., Dialog::Convert(conversion))) = self.dialogs.front() {
+            return conversion.cancel(); // the current track is finished first
+        }
         let Some((.., dialog)) = self.dialogs.pop_front() else { return };
         self.show_dialog();
         match dialog {
@@ -1120,6 +1141,9 @@ impl App {
                     "Stop and quit", Dialog::Quit);
             }
             return false;
+        }
+        if self.dialogs.iter().any(|(.., d)| matches!(d, Dialog::Convert(_))) {
+            return false; // it can be cancelled
         }
         if self.job.is_some() {
             if !self.dialogs.iter().any(|(.., d)| matches!(d, Dialog::Quit)) {
@@ -1270,6 +1294,128 @@ impl App {
         }
     }
 
+    // -- encryption ---------------------------------------------------------
+
+    fn show_encryption(&self) {
+        self.window().set_encryption_on(self.settings.encryption.on);
+    }
+
+    pub fn open_encryption(&mut self) {
+        self.save_now();
+        self.pending_key = None;
+        let window = self.window();
+        window.set_encryption_choice(self.settings.encryption.on);
+        window.set_encryption_note("".into());
+        self.encryption_edited();
+        window.set_encryption_asking(true);
+    }
+
+    /// Tracks that may be converted now.
+    fn convertible(&self, encrypt: bool) -> Vec<(PathBuf, String, u64)> {
+        let recording = self.recording.as_ref().map(|r| &r.session.folder);
+        let transcribing = self.job.as_ref().map(|job| &job.session);
+        let mut sessions = Session::list(&self.library);
+        sessions.retain(|s| Some(&s.folder) != recording && Some(&s.folder) != transcribing);
+        vault::convertible(&sessions, encrypt)
+    }
+
+    pub fn encryption_edited(&mut self) {
+        let window = self.window();
+        let on = window.get_encryption_choice();
+        let new = on && self.settings.encryption.key.is_empty()
+            && !self.pending_key.as_ref().is_some_and(|key| vault::find(&key.id()).is_ok());
+        if new {
+            self.pending_key.get_or_insert_with(Key::generate);
+        }
+        window.set_encryption_key_new(new);
+        window.set_encryption_key(self.pending_key.as_ref().filter(|_| new).map_or(String::new(), Key::recovery).into());
+        let tracks = self.convertible(on);
+        let bytes: u64 = tracks.iter().map(|t| t.2).sum();
+        let what = if on { "Encrypt" } else { "Decrypt" };
+        window.set_encryption_convert(false);
+        window.set_encryption_existing(if tracks.is_empty() { String::new() } else {
+            format!("{what} existing recordings too ({} MB)", bytes.div_ceil(1_000_000))
+        }.into());
+    }
+
+    pub fn show_key(&mut self) {
+        match vault::find(&self.settings.encryption.key) {
+            Ok(key) => self.window().set_encryption_key(key.recovery().into()),
+            Err(error) => self.window().set_encryption_note(error.into()),
+        }
+    }
+
+    pub fn add_key(&mut self, text: &str) {
+        let note = match Key::from_recovery(text).ok_or("That is not a complete recovery key.".into())
+            .and_then(|key| vault::store(&key).map(|()| key)) {
+            Ok(key) => {
+                if self.settings.encryption.key.is_empty() {
+                    self.pending_key = Some(key); // go on using it
+                    self.encryption_edited();
+                }
+                "Added. Recordings made with this key can be opened now.".into()
+            }
+            Err(error) => error,
+        };
+        self.window().set_encryption_note(note.into());
+    }
+
+    pub fn encryption_closed(&mut self, confirmed: bool) {
+        let window = self.window();
+        window.set_encryption_asking(false);
+        window.set_encryption_key("".into());
+        let pending = self.pending_key.take();
+        if !confirmed {
+            return;
+        }
+        let on = window.get_encryption_choice();
+        let mut encryption = self.settings.encryption.clone();
+        encryption.on = on;
+        if on && encryption.key.is_empty() {
+            let Some(key) = pending else { return };
+            if let Err(error) = vault::store(&key) {
+                return self.message("Encryption is still off", &error);
+            }
+            encryption.key = key.id();
+        }
+        if let Err(error) = encryption.prepare() {
+            return self.message("Encryption was not changed", &error);
+        }
+        self.settings.encryption = encryption;
+        self.save_settings();
+        self.show_encryption();
+        if window.get_encryption_convert() {
+            let tracks = self.convertible(on);
+            self.player.load(None);
+            let title = if on { "Encrypting recordings" } else { "Decrypting recordings" };
+            self.ask(title, "Each original is deleted once its copy has been checked.", "",
+                Dialog::Convert(Conversion::start(tracks, on)));
+        }
+    }
+
+    fn follow_conversion(&mut self) {
+        let Some(index) = self.dialogs.iter().position(|(.., d)| matches!(d, Dialog::Convert(_))) else { return };
+        let Dialog::Convert(conversion) = &self.dialogs[index].3 else { return };
+        let done = conversion.done();
+        let mut error = None;
+        while let Some(result) = conversion.next() {
+            let result = result.and_then(|track| track.apply().map_err(|e| format!("{}: {e}", track.from)));
+            error = error.or(result.err());
+        }
+        if index == 0 {
+            self.window().set_dialog_progress(conversion.progress());
+        }
+        if let Some(error) = &error {
+            conversion.cancel();
+            self.message("Not all recordings were converted", error);
+        }
+        if done {
+            self.dialogs.remove(index);
+            self.show_dialog();
+            self.reload(None);
+        }
+    }
+
     fn show_rule(&self) {
         self.window().set_cleanup_summary(self.settings.cleanup.summary().into());
     }
@@ -1343,6 +1489,7 @@ impl App {
             self.save_now();
         }
         self.show_playback();
+        self.follow_conversion();
         if let Some((.., Dialog::Export(export))) = self.dialogs.front() {
             self.window().set_dialog_progress(export.progress());
             if let Some(error) = export.result() {
@@ -1437,6 +1584,11 @@ fn connect(window: &AppWindow, app: &Shared) {
     });
     on!(on_rename_marker, |app, index, text| app.rename_marker(index as usize, &text));
     on!(on_remove_marker, |app, index| app.remove_marker(index as usize));
+    on!(on_open_encryption, |app| app.open_encryption());
+    on!(on_encryption_edited, |app| app.encryption_edited());
+    on!(on_show_key, |app| app.show_key());
+    on!(on_add_key, |app, text| app.add_key(&text));
+    on!(on_encryption_closed, |app, confirmed| app.encryption_closed(confirmed));
     on!(on_open_cleanup, |app| app.open_cleanup());
     on!(on_cleanup_edited, |app| app.cleanup_edited());
     on!(on_cleanup_closed, |app, confirmed| app.cleanup_closed(confirmed));

@@ -11,14 +11,15 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::pipewire::{Running, command};
-use crate::session::slug;
+use crate::session::{extension, slug};
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "order", rename_all = "snake_case")]
 pub enum Order {
     /// Join a channel and write each player's track into a session that began at
     /// `started`, by the `clock` below.
-    Record { channel: u64, folder: PathBuf, started: f64 },
+    /// With a key, as text, the tracks are encrypted.
+    Record { channel: u64, folder: PathBuf, started: f64, key: Option<String> },
     /// Leave, and pad all tracks to this length.
     Stop { duration: f64 },
 }
@@ -66,8 +67,8 @@ pub enum Report {
 const PREFIX: &str = "bot-";
 
 /// A free file name for a player's track. It can't clash with the recorder's own.
-pub fn track_file(folder: &Path, name: &str) -> String {
-    (1..).map(|number| format!("{PREFIX}{number:02}-{}.flac", slug(name)))
+pub fn track_file(folder: &Path, name: &str, encrypted: bool) -> String {
+    (1..).map(|number| format!("{PREFIX}{number:02}-{}.{}", slug(name), extension(encrypted)))
         .find(|file| !folder.join(file).exists() && !taken(folder, file)).unwrap()
 }
 

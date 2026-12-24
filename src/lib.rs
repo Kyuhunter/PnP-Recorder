@@ -10,4 +10,5 @@ pub mod player;
 pub mod session;
 pub mod settings;
 pub mod transcript;
+pub mod vault;
 pub mod waveform;

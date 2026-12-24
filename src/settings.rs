@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::cleanup::Rule;
 use crate::pipewire::command;
 use crate::transcript::Choices;
+use crate::vault::Encryption;
 
 #[derive(Serialize, Deserialize, Default)]
 pub struct Settings {
@@ -24,6 +25,8 @@ pub struct Settings {
     pub bot_channel: Option<u64>,
     #[serde(default)]
     pub transcribe: Choices,
+    #[serde(default)]
+    pub encryption: Encryption,
     /// When to delete old audio.
     #[serde(default)]
     pub cleanup: Rule,

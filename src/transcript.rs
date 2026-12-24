@@ -42,7 +42,8 @@ impl Transcript {
         for line in &mut transcript.lines {
             let track = session.tracks.iter().find(|track| match &*line.track {
                 "" => session.speaker(track) == line.speaker, // made by an older version
-                file => track.file == file,
+                // Encrypting a track changes only its extension.
+                file => Path::new(&track.file).file_stem() == Path::new(file).file_stem(),
             });
             if let Some(track) = track {
                 line.track.clone_from(&track.file);

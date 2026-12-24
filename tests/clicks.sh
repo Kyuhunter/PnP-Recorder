@@ -10,7 +10,16 @@ printf '#!/usr/bin/python3\nimport sys, time\nwhile sys.stdin.buffer.read(9600):
 # Stands in for the real trash.
 mkdir -p "$work/trash"
 printf '#!/bin/sh\n[ "$1 $2" = "trash --" ] && shift 2 && mv -- "$@" "%s/trash"\n' "$work" > "$work/bin/gio"
-chmod +x "$work/bin/pw-play" "$work/bin/gio"
+# And for the password store.
+cat > "$work/bin/secret-tool" <<'SH'
+#!/bin/sh
+store="$(dirname "$0")/../secrets"; mkdir -p "$store"
+action="$1"; shift
+case "$1" in --label=*) shift;; esac
+file="$store/$(echo "$*" | tr ' /' '__')"
+if [ "$action" = store ]; then cat > "$file"; else cat "$file"; fi
+SH
+chmod +x "$work/bin/pw-play" "$work/bin/gio" "$work/bin/secret-tool"
 printf '{"library": "%s", "sources": [["app:discord", "Discord"]]}' "$work/library" \
     > "$work/config/pnp-recorder/settings.json"
 export PNP_BOT="$PWD/tests/fake-bot.py" PNP_TRANSCRIBE="$PWD/tests/fake-transcribe.py"
@@ -31,8 +40,12 @@ for session in sessions: # the second time, the bot crashed after starting both 
     assert [t.get("renamed") for t in session["tracks"]] == [None, "Thorin", None], session
 files = lambda pattern: sorted(p.rsplit("/", 1)[1] for p in glob.glob(pattern))
 first, second = sorted(glob.glob(sys.argv[1] + "/*"))
-assert files(first + "/*.flac") == [] and len(files(first + "/*.peaks")) == 3, files(first + "/*")
+assert files(first + "/*.flac") == files(first + "/*.pnpa") == [] and len(files(first + "/*.peaks")) == 3, files(first + "/*")
 assert files(sys.argv[1] + "/../trash/*") == sorted(t["file"] for t in sessions[0]["tracks"])
-assert len(files(second + "/*.flac")) == 3, files(second + "/*")
+assert all(t["file"].endswith(".pnpa") for t in sessions[0]["tracks"]), sessions[0]
+for path in glob.glob(sys.argv[1] + "/../trash/*"):
+    assert open(path, "rb").read(8) == b"PNPAUD01", path
+# The stand-in for the bot doesn't encrypt, but the recorder does.
+assert (len(files(second + "/*.flac")), files(second + "/*.pnpa")) == (2, [sessions[1]["tracks"][0]["file"]])
 print("click check passed")
 PY

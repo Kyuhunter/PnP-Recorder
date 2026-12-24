@@ -90,9 +90,9 @@ fn player_files_never_clash() {
     use pnp_recorder::bot::track_file;
     let folder = std::env::temp_dir().join(format!("pnp-files-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
-    assert_eq!(track_file(&folder, "Zoë!"), "bot-01-zo.flac");
+    assert_eq!(track_file(&folder, "Zoë!", false), "bot-01-zo.flac");
     std::fs::write(folder.join("bot-01-zo.flac"), "").unwrap();
-    assert_eq!(track_file(&folder, "../../Ben"), "bot-02-ben.flac");
+    assert_eq!(track_file(&folder, "../../Ben", true), "bot-02-ben.pnpa");
     std::fs::remove_dir_all(folder).unwrap();
 }
 
