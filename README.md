@@ -151,7 +151,12 @@ In the settings, choose a folder under **Notes in Obsidian**, preferably one of 
     Curse of Strahd/
       Curse of Strahd.md        links to all sessions
       Sessions/                 a note for each session: players, summary, notes, markers
+      Characters/, Places/, Factions/, Items/, Lore/
+      Open threads.md           quests, promises and mysteries
       Strahd.md, Barovia.md …   your own pages, in any folders you like
+
+**Create structure** in the settings sets this up for all campaigns. It only adds what is missing, so you can use it
+again for new campaigns. New pages then go to the folder that fits. Without these folders, they go to the campaign's folder.
 
 - The app only updates its own text, between two `%% PnP Recorder %%` lines. As soon as you change
   something there, it leaves that text alone. A new summary is then added below.
@@ -168,8 +173,18 @@ items and lore. It gets the text of the pages that came up in the session. You s
 suggestion, can change it and choose what is added. Texts are only added at the end of a page, under a link to
 the session; nothing is changed or removed.
 
+It also keeps a list of **open threads**, such as quests, promises and mysteries, on the page `Open threads.md`.
+New ones are added as `- [ ]`, and settled ones are ticked off with a note on how they ended, again only if you
+agree. You can rename the page and add lines of your own.
+
 To keep secrets from the service, give a page the property `private: true`, or put text between `%%`.
 This doesn't apply to pages that you include with `[[Page]]` yourself.
+
+## Previously on…
+
+**Previously on…** on the Record tab writes a short recap to read aloud before you start. It is made from the campaign's
+latest three summaries, and also uses the open threads and what you entered about the campaign. The model is told not to reveal
+anything from those two that the players don't know, but check the text before you read it out. You can change it, and wish for a style or length.
 
 ## Questions about a campaign
 

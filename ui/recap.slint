@@ -1,0 +1,60 @@
+import { Button, LineEdit, ScrollView, TextEdit } from "std-widgets.slint";
+import { Label, Window } from "summary.slint";
+
+// A text to read aloud at the beginning of a session.
+export component RecapDialog inherits Window {
+    in property <string> about; // which sessions it covers
+    in property <string> how; // empty: it can't be written yet
+    in-out property <string> text;
+    in-out property <string> wishes;
+    in property <string> threads;
+    in property <bool> has-page;
+    in property <string> status; // while it is being written
+    callback write;
+    callback cancel;
+    callback open-page;
+    title: "Previously on…";
+    wide: 760px;
+    Label { text: root.about; }
+    if root.how != "" || root.text != "": TextEdit {
+        vertical-stretch: 1;
+        min-height: 120px;
+        preferred-height: 270px;
+        font-size: 16px;
+        text <=> root.text;
+        wrap: word-wrap;
+        read-only: root.status != "";
+    }
+    if root.how != "": HorizontalLayout {
+        spacing: 8px;
+        LineEdit {
+            horizontal-stretch: 1;
+            text <=> root.wishes;
+            enabled: root.status == "";
+            placeholder-text: "Wishes, such as: dramatic, at most 100 words";
+        }
+        if root.status == "": Button {
+            text: root.text == "" ? "Write it" : "Write it again";
+            primary: root.text == "";
+            clicked => { root.write(); }
+        }
+        if root.status != "": Label { text: root.status; vertical-alignment: center; }
+        if root.status != "": Button { text: "Cancel"; clicked => { root.cancel(); } }
+    }
+    if root.how != "": Label { text: root.how; opacity: 0.7; }
+    if root.threads != "": Label { text: "Open threads"; font-weight: 700; }
+    if root.threads != "": ScrollView {
+        height: 110px;
+        VerticalLayout {
+            alignment: start;
+            padding-right: 14px;
+            Label { text: root.threads; }
+        }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        if root.has-page: Button { text: "Show the list in Obsidian"; clicked => { root.open-page(); } }
+        Rectangle { horizontal-stretch: 1; }
+        Button { text: "Close"; clicked => { root.closed(); } }
+    }
+}

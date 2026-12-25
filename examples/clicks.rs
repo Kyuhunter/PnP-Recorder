@@ -305,6 +305,14 @@ fn main() {
                 app.borrow_mut().use_notes(Some(notes.clone()));
                 assert!(ui.get_notes_has_note() && !ui.get_notes_folder().is_empty());
                 shot("notes-on");
+                ui.set_tab(2);
+                ui.invoke_notes_create_structure();
+                assert_eq!(ui.get_dialog_title(), "Your notes are set up");
+                assert!(notes.join("Curse of Strahd/Characters").is_dir(), "{}", ui.get_dialog_text());
+                shot("structure");
+                press(Key::Return.into());
+                shot("structure-button");
+                ui.set_tab(1);
                 std::fs::write(notes.join("Curse of Strahd/Strahd.md"), "Counts are vampires").unwrap();
                 ui.set_panel(2);
                 click(200.0, 20.0); // the tab for questions
@@ -419,18 +427,19 @@ fn main() {
                 // One page that exists and a new one. The third is left out.
                 ui.set_tab(1);
                 let session = app.borrow().current_folder().unwrap();
-                let suggest = |name: &str, text: &str| pnp_recorder::pages::Suggestion { name: name.into(), kind: "character".into(), text: text.into() };
+                let suggest = |name: &str, text: &str| pnp_recorder::pages::Suggestion { name: name.into(), kind: "character".into(), text: text.into(), thread: None };
                 pnp_recorder::pages::save(&session, &[suggest("Strahd", "Invited the group"), suggest("Ireena", "Is in danger"),
-                    suggest("Bat", "Flew by")]).unwrap();
+                    suggest("Bat", "Flew by"), pnp_recorder::pages::Suggestion { kind: "promise".into(),
+                        text: "Help Ireena".into(), thread: Some(pnp_recorder::pages::Thread::New), ..Default::default() }]).unwrap();
                 ui.invoke_open_pages();
-                assert!(ui.get_pages_asking() && ui.get_pages_chosen() == 3);
+                assert!(ui.get_pages_asking() && ui.get_pages_chosen() == 4);
                 assert_eq!(ui.get_pages().row_data(0).unwrap().about, "existing page");
                 shot("pages");
                 ui.invoke_page_toggled(2, false);
                 ui.invoke_page_edited(1, "Is in great danger".into());
-                assert_eq!(ui.get_pages_chosen(), 2);
+                assert_eq!(ui.get_pages_chosen(), 3);
                 ui.invoke_add_pages();
-                assert_eq!((ui.get_pages_asking(), ui.get_dialog_text().as_str()), (false, "Added to 2 pages."));
+                assert_eq!((ui.get_pages_asking(), ui.get_dialog_text().as_str()), (false, "Saved 3 changes."));
                 shot("pages-added");
                 press(Key::Return.into());
                 // Correct a line, and a word everywhere.
@@ -472,11 +481,19 @@ fn main() {
                 assert_eq!(ui.get_dialog_text(), "");
                 assert!(ui.get_session_title().starts_with("Curse of Strahd #77 - "), "{}", ui.get_session_title());
                 ui.invoke_open_pages(); // nothing is left, so this asks for more
-                assert_eq!(ui.get_dialog_title(), "Look for news about your pages?");
+                assert_eq!(ui.get_dialog_title(), "Look for news about your pages and open threads?");
                 assert!(ui.get_dialog_text().contains("in this session: Strahd."), "{}", ui.get_dialog_text());
                 shot("ask-pages");
                 press(Key::Escape.into());
                 assert!(ui.get_dialog_title().is_empty());
+                ui.set_tab(0);
+                click(1010.0, 109.0); // Previously on…
+                assert!(ui.get_recap_asking() && ui.get_recap_text().is_empty());
+                assert!(ui.get_recap_about().contains("#77 - "), "{}", ui.get_recap_about());
+                assert!(ui.get_recap_threads().starts_with("• Help Ireena (promise, Curse of Strahd 7"), "{}", ui.get_recap_threads());
+                ui.set_recap_wishes("short".into());
+                ui.invoke_write_recap();
+                shot("recap-writing");
                 ui.set_after_transcribe(true);
                 ui.set_after_summarize(true);
                 ui.set_after_pages(true);
@@ -487,7 +504,17 @@ fn main() {
                 assert_eq!(ui.get_warning(), "");
                 players.clear();
             }
-            15..=17 => {}
+            15 => {
+                assert_eq!((ui.get_recap_text().as_str(), ui.get_recap_status().as_str()), ("Previously on Curse of Strahd", ""));
+                shot("recap");
+                ui.set_recap_text("Changed by hand".into());
+                ui.invoke_close_recap();
+                ui.invoke_open_recap();
+                assert_eq!((ui.get_recap_text().as_str(), ui.get_recap_wishes().as_str()), ("Changed by hand", "short"));
+                press(Key::Escape.into());
+                assert!(!ui.get_recap_asking());
+            }
+            16 | 17 => {}
             18 => {
                 assert_eq!(ui.get_warning(), "zz-last has been silent for 2 seconds.");
                 shot("silent");

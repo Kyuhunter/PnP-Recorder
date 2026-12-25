@@ -7,6 +7,7 @@ import { SettingsPage } from "settings.slint";
 import { CampaignDialog, PageItem, PagesDialog } from "campaign.slint";
 import { AskPage, MessageItem } from "ask.slint";
 import { CorrectDialog, MoveDialog } from "correct.slint";
+import { RecapDialog } from "recap.slint";
 import { SummaryDialog } from "summary.slint";
 import { LineItem, TranscribeDialog, TranscriptView } from "transcribe.slint";
 export { LineItem }
@@ -161,6 +162,19 @@ export component AppWindow inherits Window {
     callback prompt-edited(string);
     callback restore-prompt;
     in-out property <bool> campaign-asking;
+    in-out property <bool> recap-asking;
+    in property <string> recap-about;
+    in property <string> recap-how;
+    in-out property <string> recap-text;
+    in-out property <string> recap-wishes;
+    in property <string> recap-threads;
+    in property <bool> recap-has-page;
+    in property <string> recap-status;
+    callback open-recap;
+    callback write-recap;
+    callback cancel-recap;
+    callback close-recap;
+    callback open-threads;
     in property <string> warning; // while recording
     in-out property <int> silence;
     callback silence-selected(int);
@@ -249,6 +263,7 @@ export component AppWindow inherits Window {
     callback notes-choose;
     callback notes-open;
     callback notes-stop;
+    callback notes-create-structure;
     callback open-bot;
     callback check-bot;
     callback open-portal;
@@ -479,10 +494,15 @@ export component AppWindow inherits Window {
                         clicked => { root.new-campaign(); }
                     }
                 }
-                LineEdit {
-                    placeholder-text: root.default-title;
-                    enabled: !root.recording;
-                    text <=> root.new-title;
+                HorizontalLayout {
+                    spacing: 8px;
+                    LineEdit {
+                        horizontal-stretch: 1;
+                        placeholder-text: root.default-title;
+                        enabled: !root.recording;
+                        text <=> root.new-title;
+                    }
+                    if root.campaign > 0: Button { text: "Previously on…"; clicked => { root.open-recap(); } }
                 }
                 ScrollView {
                     vertical-stretch: 1;
@@ -700,6 +720,7 @@ export component AppWindow inherits Window {
                 use-suggestion => { root.notes-use-suggestion(); }
                 choose-notes => { root.notes-choose(); }
                 stop-notes => { root.notes-stop(); }
+                create-structure => { root.notes-create-structure(); }
                 changed => { root.settings-changed(); }
                 service-selected(i) => { root.service-selected(i); }
                 save-key => { root.save-service-key(); }
@@ -1097,6 +1118,19 @@ export component AppWindow inherits Window {
         characters <=> root.campaign-characters;
         has-notes: root.notes-folder != "";
         done(confirmed) => { root.campaign-closed(confirmed); keys.focus(); }
+    }
+    if root.recap-asking: RecapDialog {
+        about: root.recap-about;
+        how: root.recap-how;
+        text <=> root.recap-text;
+        wishes <=> root.recap-wishes;
+        threads: root.recap-threads;
+        has-page: root.recap-has-page;
+        status: root.recap-status;
+        write => { root.write-recap(); }
+        cancel => { root.cancel-recap(); }
+        open-page => { root.open-threads(); }
+        closed => { root.close-recap(); keys.focus(); }
     }
     if root.move-asking: MoveDialog {
         campaigns: root.campaigns;

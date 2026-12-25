@@ -76,11 +76,11 @@ assert len(notes) == 2, notes # the second one was written when the recording st
 note = open(notes[0]).read()
 assert "**Players:** Thorin, Ana" in note and "They met [[Strahd]]." in note and "- 0:00:0" in note, note
 pages = sys.argv[1] + "/../notes/Curse of Strahd/"
-strahd, ireena = open(pages + "Strahd.md").read(), open(pages + "Ireena.md").read()
+strahd, ireena = open(pages + "Strahd.md").read(), open(pages + "Characters/Ireena.md").read()
 assert strahd.startswith("Counts are vampires\n\n## [[Curse of Strahd 7 - ") and strahd.endswith("]]\n\nInvited the group\n"), strahd
-assert "type: character" in ireena and "Is in great danger" in ireena and files(pages + "Bat*") == [], ireena
+assert "type: character" in ireena and "Is in great danger" in ireena and files(pages + "**/Bat*") == [], ireena
 notified = open(sys.argv[1] + "/../notified").read()
 assert "zz-last has been silent for 2 seconds." in notified, notified
-assert "The bot stopped unexpectedly." in notified and "suggestions for your pages." in notified, notified
+assert "The bot stopped unexpectedly." in notified and "suggestions for your notes." in notified, notified
 print("click check passed")
 PY

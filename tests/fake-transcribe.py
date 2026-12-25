@@ -18,6 +18,11 @@ if request["question"]:
         print(json.dumps({"report": "answer", "text": "You promised " + question["text"], "found": "Looked at 1 page"}), flush=True)
         print(json.dumps({"report": "finished"}), flush=True)
     sys.exit()
+if request["recap"]:
+    asked = request["summary"]["user"]
+    assert "<latest_session" in asked and "They met [[Strahd]]." in asked and "<wishes>\nshort\n" in asked, asked
+    print(json.dumps({"report": "answer", "text": "Previously on Curse of Strahd", "found": ""}), flush=True)
+    sys.exit()
 if request["summary"]:
     asked = request["summary"]["user"]
     assert request["engine"] == {"online": {"url": "https://api.anthropic.com/v1", "model": "claude-sonnet-5-6"}}

@@ -24,6 +24,8 @@ use crate::pages;
 use crate::ask::{self, Exchange, Question};
 use crate::service_key;
 use crate::after::{After, Step};
+use crate::pages::Thread;
+use crate::{recap, threads};
 use crate::watch::{self, State, Watch};
 use crate::summary;
 use crate::vault::{self, Conversion, Encryption, Key, Store};
@@ -155,6 +157,10 @@ pub struct App {
     correcting: Option<usize>,
     /// What was started last without being asked.
     last_step: Option<(PathBuf, Step)>,
+    /// The session that the recap on the screen looks back from.
+    recap: Option<PathBuf>,
+    /// The recap that is being written.
+    recapping: Option<(PathBuf, Job)>,
     /// Looks for silent sources while recording.
     watch: Watch,
     /// The question that is being answered.
@@ -215,6 +221,8 @@ impl App {
             asked: BTreeMap::new(),
             asking: None,
             last_step: None,
+            recap: None,
+            recapping: None,
             watch: Watch::default(),
             correcting: None,
             notes_error: String::new(),
@@ -1389,7 +1397,7 @@ impl App {
         let prompt = summary::prompt(&summary::Material { system: &choices.system, session, lines: &lines,
             instructions: &choices.instructions, setting: &setting, previous: &previous, pages: pages.as_deref() });
         Ok(Request { session: session.folder.clone(), engine: choices.engine(), language: String::new(),
-            audio_keys: Vec::new(), names: Vec::new(), summary: Some(prompt), pages: false, question: None })
+            audio_keys: Vec::new(), names: Vec::new(), summary: Some(prompt), pages: false, question: None, recap: false })
     }
 
     fn start_summary(&mut self, request: &Request) {
@@ -1424,6 +1432,121 @@ impl App {
         self.settings.summary.system.clear();
         self.save_settings();
         self.show_prompt();
+    }
+
+    // -- recap --------------------------------------------------------------
+
+    /// Show the recap for the campaign that is recorded for.
+    pub fn open_recap(&mut self) {
+        let Some(campaign) = self.settings.campaign.clone() else { return };
+        self.save_now();
+        let running = self.recording.as_ref().map(|recording| &*recording.session.folder);
+        let (sessions, missing) = recap::sessions(&self.library, &campaign, running);
+        let window = self.window();
+        let choices = &self.settings.summary;
+        let name = summary::SERVICES.iter().find(|s| s.1 == choices.url).map_or(&*choices.url, |s| s.0);
+        self.recap = sessions.first().map(|session| session.folder.clone());
+        let mut about = match sessions.first() {
+            None => format!("“{campaign}” has no summaries yet. Transcribe and summarise its latest session on the Review tab first."),
+            Some(latest) => format!("To read aloud at the beginning of the next session. It looks back from “{}”.", latest.title),
+        };
+        if let (Some(title), false) = (missing, sessions.is_empty()) {
+            about += &format!(" “{title}” is not included, because it has no summary yet.");
+        }
+        window.set_recap_about(about.into());
+        window.set_recap_how(if sessions.is_empty() { String::new() } else {
+            format!("{name}, {} gets the latest {}, the open threads and what you entered about the campaign.", choices.model,
+                if sessions.len() == 1 { "summary".into() } else { format!("{} summaries", sessions.len()) })
+        }.into());
+        window.set_recap_text(self.recap.as_deref().map_or(String::new(), recap::load).into());
+        window.set_recap_wishes(self.settings.recap_wishes.as_str().into());
+        let root = self.settings.notes.as_deref();
+        window.set_recap_has_page(root.is_some_and(|root| threads::page(root, &campaign).is_some()));
+        let threads = root.map_or(Vec::new(), |root| threads::open(root, &campaign));
+        window.set_recap_threads(threads.iter().map(|t| format!("• {}", t.replace("[[", "").replace("]]", ""))).collect::<Vec<_>>().join("\n").into());
+        window.set_recap_asking(true);
+    }
+
+    pub fn write_recap(&mut self) {
+        let window = self.window();
+        let (Some(folder), None) = (self.recap.clone(), &self.recapping) else { return };
+        let choices = &self.settings.summary;
+        if choices.model.is_empty() || transcript::allowed_host(&choices.url).is_none() {
+            return self.message("Please check the service", "This needs a service and a model. Choose them in the settings.");
+        }
+        let Ok(session) = Session::load(&folder) else { return };
+        let (campaign, root) = (Self::campaign_name(&session), self.settings.notes.as_deref());
+        let about = self.settings.campaign_about.get(campaign).map_or(String::new(), summary::About::text);
+        let about = match notebook::with_pages(&about, root, campaign) {
+            Ok(about) => about,
+            Err(error) => return self.message("Can't include a page", &error),
+        };
+        self.settings.recap_wishes = window.get_recap_wishes().trim().into();
+        let mut sessions = recap::sessions(&self.library, campaign, None).0;
+        sessions.retain(|s| s.created <= session.created);
+        let threads = root.map_or(Vec::new(), |root| threads::open(root, campaign));
+        let prompt = recap::prompt(campaign, &about, &sessions, &threads, &self.settings.recap_wishes);
+        let request = Request { session: folder.clone(), engine: self.settings.summary.engine(), language: String::new(),
+            audio_keys: Vec::new(), names: Vec::new(), summary: Some(prompt), pages: false, question: None, recap: true };
+        self.save_settings();
+        match Job::start(&request) {
+            Ok(job) => {
+                self.recapping = Some((folder, job));
+                window.set_recap_status("Writing…".into());
+            }
+            Err(error) => self.message("Can't ask the model", &format!("pnp-transcribe could not be started: {error}")),
+        }
+    }
+
+    fn follow_recap(&mut self) {
+        while let Some(report) = self.recapping.as_ref().and_then(|(_, job)| job.next()) {
+            match report {
+                transcript::Report::Answer { text, .. } => {
+                    let folder = self.recapping.take().unwrap().0;
+                    let window = self.window();
+                    window.set_recap_status("".into());
+                    if let Err(error) = recap::save(&folder, &text) {
+                        self.message("Can't save the recap", &error.to_string());
+                    }
+                    if self.recap.as_ref() == Some(&folder) {
+                        window.set_recap_text(text.into());
+                    }
+                    if !window.get_recap_asking() {
+                        notify("The recap is ready", "Click “Previously on…” on the Record tab.", false);
+                    }
+                }
+                transcript::Report::Failed { text } => {
+                    self.cancel_recap();
+                    self.message("The recap could not be written", &text);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    pub fn cancel_recap(&mut self) {
+        self.recapping = None;
+        self.window().set_recap_status("".into());
+    }
+
+    /// Keep what was changed by hand.
+    pub fn close_recap(&mut self) {
+        let window = self.window();
+        window.set_recap_asking(false);
+        let writing = self.recapping.as_ref().map(|(folder, _)| folder.clone());
+        let Some(folder) = self.recap.take() else { return };
+        let text = window.get_recap_text();
+        let result = if text == recap::load(&folder) || writing.as_ref() == Some(&folder) { Ok(()) } else { recap::save(&folder, &text) };
+        if let Err(error) = result {
+            self.message("Can't save the recap", &error.to_string());
+        }
+    }
+
+    pub fn open_threads(&self) {
+        let page = self.settings.notes.as_deref().zip(self.settings.campaign.as_deref()).and_then(|(root, name)| threads::page(root, name));
+        if let Some(page) = page {
+            open_outside(Path::new(&notebook::address(&page)));
+        }
     }
 
     // -- questions --------------------------------------------------------
@@ -1476,7 +1599,7 @@ impl App {
             before: self.asked.get(&campaign).into_iter().flatten().map(|(exchange, _)| exchange.clone()).collect(),
             campaign: campaign.clone(), text: text.clone() };
         let request = Request { session: self.library.clone(), engine: self.settings.summary.engine(), language: String::new(),
-            audio_keys: Vec::new(), names: Vec::new(), summary: None, pages: false, question: Some(question) };
+            audio_keys: Vec::new(), names: Vec::new(), summary: None, pages: false, question: Some(question), recap: false };
         match Job::start(&request) {
             Ok(job) => {
                 self.asked_campaign = Some(campaign); // stays, even if another one is recorded for
@@ -1536,9 +1659,14 @@ impl App {
         let Some(suggestions) = pages::load(&session.folder) else { return self.ask_for_pages() };
         let (Some(root), campaign) = (&self.settings.notes, Self::campaign_name(session)) else { return };
         let items: Vec<_> = suggestions.iter().map(|suggestion| {
-            let new = notebook::page(root, campaign, &suggestion.name).is_none();
-            PageItem { name: suggestion.name.as_str().into(), text: suggestion.text.as_str().into(), chosen: true,
-                about: if new { format!("new page, {}", suggestion.kind) } else { "existing page".into() }.into() }
+            let (name, about) = match &suggestion.thread {
+                Some(Thread::New) => ("New open thread", suggestion.kind.clone()),
+                Some(Thread::Done(thread)) => ("Done", thread.clone()),
+                None if notebook::page(root, campaign, &suggestion.name).is_none() =>
+                    (&*suggestion.name, format!("new page, {}", suggestion.kind)),
+                None => (&*suggestion.name, "existing page".into()),
+            };
+            PageItem { name: name.into(), text: suggestion.text.as_str().into(), chosen: true, about: about.into() }
         }).collect();
         self.pages = Some((session.folder.clone(), suggestions.into_iter().map(|s| (s, true)).collect()));
         self.window().set_pages_chosen(items.len() as i32);
@@ -1562,10 +1690,10 @@ impl App {
         let choices = &self.settings.summary;
         let host = transcript::allowed_host(&choices.url).unwrap_or_default();
         let text = format!("{} ({host}) gets the transcript, the summary, your notes for this session, what you entered about the campaign, the names of \
-            your pages, and the text of the pages that came up in this session: {}.\n\nPages with the property \
+            your pages, the open threads, and the text of the pages that came up in this session: {}.\n\nPages with the property \
             “private: true” and text between %% are left out. You decide afterwards what is added.",
             choices.model, if list.is_empty() { "none yet" } else { &list });
-        self.ask("Look for news about your pages?", &text, "Send", Dialog::Pages(request));
+        self.ask("Look for news about your pages and open threads?", &text, "Send", Dialog::Pages(request));
     }
 
     /// Ask for suggestions. Also returns the names of the pages that are sent.
@@ -1582,11 +1710,13 @@ impl App {
         let material = summary::Material { system: "", session, lines: &lines, instructions: "", setting: &setting,
             previous: "", pages: Some(&names) };
         let said = format!("{summary}\n{}", summary::material(&summary::Material { pages: None, ..material }));
-        let found = notebook::mentioned(root, campaign, &said);
+        let mut found = notebook::mentioned(root, campaign, &said);
+        found.retain(|page| !threads::is_page(&page.text));
+        let threads = threads::open(root, campaign);
         let material = summary::Material { system: "", session, lines: &lines, instructions: "", setting: &setting,
             previous: "", pages: Some(&names) };
         let request = Request { session: session.folder.clone(), engine: choices.engine(), language: String::new(),
-            audio_keys: Vec::new(), names: Vec::new(), summary: Some(pages::prompt(&material, &summary, &found)), pages: true, question: None };
+            audio_keys: Vec::new(), summary: Some(pages::prompt(&material, &summary, &found, &threads)), names: threads, pages: true, question: None, recap: false };
         let list = found.iter().map(|page| page.name.as_str()).collect::<Vec<_>>().join(", ");
         Ok((request, list))
     }
@@ -1612,7 +1742,7 @@ impl App {
         match Session::load(&folder).and_then(|session| pages::add(root, &session, &chosen)) {
             Ok(added) => {
                 pages::forget(&folder);
-                self.message("Pages updated", &format!("Added to {added} page{}.", if added == 1 { "" } else { "s" }));
+                self.message("Notes updated", &format!("Saved {added} change{}.", if added == 1 { "" } else { "s" }));
             }
             Err(error) => self.message("Can't write to your notes", &error.to_string()),
         }
@@ -1673,6 +1803,24 @@ impl App {
             }
         }
         self.show_notes_folder();
+    }
+
+    /// Set up folders and pages for all campaigns.
+    pub fn create_structure(&mut self) {
+        let Some(root) = self.settings.notes.clone() else { return };
+        if self.campaigns.is_empty() {
+            return self.message("No campaigns yet", "Add a campaign on the Record tab first.");
+        }
+        let mut lines = Vec::new();
+        for campaign in self.campaigns.keys() {
+            match notebook::create_structure(&root, campaign) {
+                Ok(created) if created.is_empty() => lines.push(format!("{campaign}: everything was there already.")),
+                Ok(created) => lines.push(format!("{campaign}: created {}.", created.join(", "))),
+                Err(error) => return self.message("Can't write to your notes", &error.to_string()),
+            }
+        }
+        lines.push("\nNothing that existed was changed.".into());
+        self.message("Your notes are set up", &lines.join("\n"));
     }
 
     fn choose_notes(&mut self) {
@@ -1836,7 +1984,7 @@ impl App {
             names.extend(notebook::names(root, &campaign.name));
         }
         Request { session: session.folder.clone(), engine: choices.engine(), language: choices.language.clone(),
-            audio_keys: vault::known_keys(), summary: None, names, pages: false, question: None }
+            audio_keys: vault::known_keys(), summary: None, names, pages: false, question: None, recap: false }
     }
 
     pub fn cancel_transcribe(&mut self) {
@@ -1870,7 +2018,7 @@ impl App {
                     if here && self.window().get_tab() == 1 && self.dialogs.is_empty() && !self.is_asking() {
                         self.open_pages();
                     } else {
-                        self.message("Suggestions for your pages are ready", "Open the session's summary and click “Update pages…”.");
+                        self.message("Suggestions for your notes are ready", "Open the session's summary and click “Update pages…”.");
                     }
                 }
                 transcript::Report::Finished if self.job.as_ref().is_some_and(|job| job.summary) => {
@@ -1909,7 +2057,7 @@ impl App {
     /// Whether one of the bigger dialogs is open.
     fn is_asking(&self) -> bool {
         let window = self.window();
-        window.get_summary_asking() || window.get_transcribe_asking() || window.get_correct_asking() || window.get_move_asking() || window.get_campaign_asking()
+        window.get_summary_asking() || window.get_recap_asking() || window.get_transcribe_asking() || window.get_correct_asking() || window.get_move_asking() || window.get_campaign_asking()
             || window.get_bot_asking() || window.get_cleanup_asking() || window.get_encryption_asking()
     }
 
@@ -2175,7 +2323,7 @@ impl App {
             self.finished(&folder);
             let mut parts = vec!["transcript"];
             parts.extend((!summary::load(&folder).trim().is_empty()).then_some("summary"));
-            parts.extend(pages::load(&folder).is_some_and(|pages| !pages.is_empty()).then_some("suggestions for your pages"));
+            parts.extend(pages::load(&folder).is_some_and(|pages| !pages.is_empty()).then_some("suggestions for your notes"));
             if transcript::Transcript::load(&folder).is_some() {
                 notify(&format!("{} is ready", session.title), &format!("Done: {}.", parts.join(", ")), false);
             }
@@ -2691,6 +2839,7 @@ impl App {
         self.follow_setup();
         self.follow_job();
         self.follow_answer();
+        self.follow_recap();
         self.follow_keys();
         self.show_sources();
         while let Ok(picked) = self.picked.1.try_recv() {
@@ -2870,6 +3019,11 @@ fn connect(window: &AppWindow, app: &Shared) {
     on!(on_open_correct, |app, index| app.open_correct(index));
     on!(on_correct_edited, |app| app.correct_edited());
     on!(on_correct_closed, |app, confirmed| app.correct_closed(confirmed));
+    on!(on_open_recap, |app| app.open_recap());
+    on!(on_write_recap, |app| app.write_recap());
+    on!(on_cancel_recap, |app| app.cancel_recap());
+    on!(on_close_recap, |app| app.close_recap());
+    on!(on_open_threads, |app| app.open_threads());
     on!(on_open_pages, |app| app.open_pages());
     on!(on_ask_for_pages, |app| app.ask_for_pages());
     on!(on_page_toggled, |app, index, on| app.page_toggled(index as usize, on));
@@ -2882,6 +3036,7 @@ fn connect(window: &AppWindow, app: &Shared) {
     on!(on_save_service_key, |app| app.save_key(false));
     on!(on_save_summary_key, |app| app.save_key(true));
     on!(on_notes_use_suggestion, |app| app.use_notes(Some(suggested_notes())));
+    on!(on_notes_create_structure, |app| app.create_structure());
     on!(on_notes_choose, |app| app.choose_notes());
     on!(on_notes_open, |app| app.open_note());
     on!(on_notes_stop, |app| app.use_notes(None));

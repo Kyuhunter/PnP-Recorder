@@ -147,7 +147,7 @@ fn pages_only_grow() {
 
     let suggestions = pages::parse("Sure!\n```json\n{\"pages\": [{\"name\": \"[[ireena]]\", \"kind\": \"character\", \"text\": \"Fled.\"},
         {\"name\": \"../Vallaki\", \"kind\": \"place\\nx: y\", \"text\": \"A town.\"}, {\"name\": \"Curse: Strahd\", \"text\": \"Hm\"},
-        {\"name\": \"Ireena\", \"text\": \"Hid.\"}, {\"name\": \"Empty\", \"text\": \" \"}]}\n```").unwrap();
+        {\"name\": \"Ireena\", \"text\": \"Hid.\"}, {\"name\": \"Empty\", \"text\": \" \"}]}\n```", &[]).unwrap();
     assert_eq!(suggestions.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["ireena", "Vallaki", "Curse Strahd"]);
     let campaign = fs::read_to_string(folder.join("Curse Strahd.md")).unwrap();
     assert_eq!(pages::add(&root, &first, &suggestions).unwrap(), 2); // not the app's own page
@@ -157,8 +157,8 @@ fn pages_only_grow() {
     assert_eq!(fs::read_to_string(folder.join("People/Ireena.md")).unwrap(), format!("{ireena}\n\n{note}\n\nFled.\n\nHid.\n"));
     assert_eq!(fs::read_to_string(folder.join("Vallaki.md")).unwrap(), format!("---\ntype: placex y\n---\n\n{note}\n\nA town.\n"));
 
-    assert!(pages::parse("I can't do that").is_err() && pages::parse("} {").is_err());
-    assert_eq!(pages::parse("{\"pages\": []}").unwrap(), Vec::<Suggestion>::new());
+    assert!(pages::parse("I can't do that", &[]).is_err() && pages::parse("} {", &[]).is_err());
+    assert_eq!(pages::parse("{\"pages\": []}", &[]).unwrap(), Vec::<Suggestion>::new());
     let gone = root.join("gone");
     assert!(pages::add(&gone, &first, &suggestions).is_err() && !gone.exists());
 }
@@ -271,4 +271,90 @@ fn a_note_follows_its_session() {
     moved.title = "The feast".into();
     moved.move_to(None);
     assert_eq!((moved.title.as_str(), moved.campaign), ("The feast", None));
+}
+
+#[test]
+fn open_threads_are_kept_in_a_list() {
+    use pnp_recorder::threads::{open, page};
+    let (root, first, second) = setup("threads");
+    let campaign = "Curse: Strahd";
+    assert!(open(&root, campaign).is_empty());
+    for session in [&first, &second] {
+        write_session(&root, session, "", Mode::Create).unwrap();
+    }
+    let answer = r#"{"pages": [], "new_threads": [{"kind": "quest", "text": "Find [[Ireena]]'s\nbrother"}, {"text": "Who rang the bell?"}, {"text": " "}]}"#;
+    let suggestions = pages::parse(answer, &[]).unwrap();
+    assert_eq!(pages::add(&root, &first, &suggestions).unwrap(), 2);
+    assert_eq!(pages::add(&root, &second, &suggestions).unwrap(), 0, "nothing twice");
+    let (a, b) = (find(&root, &first).unwrap(), find(&root, &second).unwrap());
+    let (a, b) = (a.file_stem().unwrap().to_str().unwrap(), b.file_stem().unwrap().to_str().unwrap());
+    let path = page(&root, campaign).unwrap();
+    assert_eq!(path, root.join("Curse Strahd/Open threads.md"));
+    let list = format!("- [ ] Find [[Ireena]]'s brother (quest, [[{a}]])\n- [ ] Who rang the bell? ([[{a}]])\n");
+    assert_eq!(fs::read_to_string(&path).unwrap(), format!("---\ntype: open threads\n---\n\n{list}"));
+
+    // People rename it and add their own, also hidden ones.
+    let path = path.with_file_name("Offene Fäden.md");
+    fs::rename(root.join("Curse Strahd/Open threads.md"), &path).unwrap();
+    let text = fs::read_to_string(&path).unwrap() + "Mine:\n* [ ] Buy rope\n%%- [ ] The butler did it%%\n- [x] Old";
+    fs::write(&path, &text).unwrap();
+    let threads = open(&root, campaign);
+    assert_eq!(threads.len(), 3, "{threads:?}");
+    assert_eq!(threads[2], "Buy rope");
+    assert!(names(&root, campaign).is_empty(), "it's no name to spell right");
+
+    let answer = r#"{"pages": [], "done_threads": [{"number": 1, "text": "He is dead."}, {"number": 3}, {"number": 3}, {"number": 9}, {"number": 0}]}"#;
+    let suggestions = pages::parse(answer, &threads).unwrap();
+    assert_eq!(suggestions.len(), 2);
+    assert_eq!(pages::add(&root, &second, &suggestions).unwrap(), 2);
+    assert_eq!(fs::read_to_string(&path).unwrap(), text
+        .replace(&format!("- [ ] Find [[Ireena]]'s brother (quest, [[{a}]])"), &format!("- [x] Find [[Ireena]]'s brother (quest, [[{a}]]) – done in [[{b}]]: He is dead."))
+        .replace("* [ ] Buy rope", &format!("* [x] Buy rope – done in [[{b}]]")));
+    assert_eq!(pages::add(&root, &second, &suggestions).unwrap(), 0, "done already");
+    assert_eq!(open(&root, campaign).len(), 1);
+    fs::write(&path, "---\nprivate: true\ntype: open threads\n---\n- [ ] Secret").unwrap();
+    assert!(open(&root, campaign).is_empty() && page(&root, campaign).is_some());
+}
+
+#[test]
+fn a_recap_looks_back_from_the_latest_summary() {
+    use pnp_recorder::recap;
+    let (_, first, second) = setup("recap");
+    let library = first.folder.parent().unwrap();
+    let sessions = |running| recap::sessions(library, "Curse: Strahd", running);
+    assert!(sessions(None).0.is_empty());
+    pnp_recorder::summary::save(&first.folder, "They fled.").unwrap();
+    let (found, missing) = sessions(None);
+    assert_eq!((found.len(), missing.as_deref()), (1, Some(second.title.as_str())));
+    assert_eq!(sessions(Some(&second.folder)).1, None, "it's being recorded");
+    pnp_recorder::summary::save(&second.folder, "They hid.").unwrap();
+    let (found, missing) = sessions(None);
+    assert_eq!((found.len(), missing), (2, None));
+    let asked = recap::prompt("Curse", "A land", &found, &["Find him".into()], "short").user;
+    let at = |text: &str| asked.find(text).unwrap_or_else(|| panic!("{text} in {asked}"));
+    assert!(at("A land") < at("They fled.") && at("They fled.") < at("<latest_session") && at("<latest_session") < at("They hid."));
+    assert!(at("They hid.") < at("<open_threads>\nFind him") && at("Find him") < at("<wishes>\nshort"));
+}
+
+#[test]
+fn a_structure_is_created_around_what_is_there() {
+    use pnp_recorder::notebook::create_structure;
+    let (root, first, _) = setup("structure");
+    let (campaign, folder) = ("Curse: Strahd", root.join("Curse Strahd"));
+    fs::create_dir_all(folder.join("Places")).unwrap();
+    fs::write(folder.join("Places/Curse Strahd.md"), "Mine").unwrap();
+    assert_eq!(create_structure(&root, campaign).unwrap(),
+        ["Characters", "Factions", "Items", "Lore", "Sessions", "Curse Strahd", "Open threads"]);
+    let page = fs::read_to_string(folder.join("Curse Strahd.md")).unwrap();
+    fs::write(folder.join("Curse Strahd.md"), format!("My words\n{page}")).unwrap();
+    assert!(create_structure(&root, campaign).unwrap().is_empty());
+    // Sessions are still linked there, and new pages go where they belong.
+    write_session(&root, &first, "", Mode::Create).unwrap();
+    let page = fs::read_to_string(folder.join("Curse Strahd.md")).unwrap();
+    assert!(page.starts_with("My words\n") && page.contains("- [[Curse Strahd 9 - "), "{page}");
+    let suggest = |name: &str, kind: &str| Suggestion { name: name.into(), kind: kind.into(), text: "New".into(), ..Default::default() };
+    pages::add(&root, &first, &[suggest("Ireena", "Character"), suggest("Bell", "sound")]).unwrap();
+    assert!(folder.join("Characters/Ireena.md").exists() && folder.join("Bell.md").exists());
+    assert_eq!(fs::read_to_string(folder.join("Places/Curse Strahd.md")).unwrap(), "Mine");
+    assert!(create_structure(&root.join("gone"), campaign).is_err());
 }

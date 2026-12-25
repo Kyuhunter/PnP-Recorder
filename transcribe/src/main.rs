@@ -63,11 +63,16 @@ fn transcribe() -> Result<(), String> {
                 report(&Report::Answer { text, found });
                 return Ok(());
             }
+            if let Some(prompt) = request.summary.as_ref().filter(|_| request.recap) {
+                let text = ask::clean(&chat::ask(url, model, key.as_deref(), prompt)?);
+                report(&Report::Answer { text, found: String::new() });
+                return Ok(());
+            }
             if let Some(prompt) = &request.summary {
                 report(&Report::Progress { text: if request.pages { "Looking for news about your pages" } else { "Summarising" }.into(), done: -1.0 });
                 let text = chat::ask(url, model, key.as_deref(), prompt)?;
                 if request.pages {
-                    let suggestions = pages::parse(&text)?;
+                    let suggestions = pages::parse(&text, &request.names)?;
                     return pages::save(&request.session, &suggestions).map_err(|e| format!("Can't save the suggestions: {e}"));
                 }
                 return summary::save(&request.session, &text).map_err(|e| format!("Can't save the summary: {e}"));

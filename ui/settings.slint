@@ -167,6 +167,7 @@ export component SettingsPage inherits ScrollView {
     callback use-suggestion;
     callback choose-notes;
     callback stop-notes;
+    callback create-structure;
     callback changed;
     callback service-selected(int);
     callback save-key;
@@ -228,7 +229,7 @@ export component SettingsPage inherits ScrollView {
                     toggled => { root.after-changed(); }
                 }
                 CheckBox {
-                    text: "Then look for news about your pages, which you can check before they are added";
+                    text: "Then look for news about your pages and open threads, which you check before they are saved";
                     enabled: root.after-transcribe && root.after-summarize && root.notes-folder != "";
                     checked <=> root.after-pages;
                     toggled => { root.after-changed(); }
@@ -253,6 +254,11 @@ export component SettingsPage inherits ScrollView {
                     if root.notes-folder != "": Button { text: "Turn off"; clicked => { root.stop-notes(); } }
                     if root.notes-folder == "": Button { text: "Use suggestion"; clicked => { root.use-suggestion(); } }
                     Button { text: "Choose…"; clicked => { root.choose-notes(); } }
+                }
+                if root.notes-folder != "": Setting {
+                    name: "Structure";
+                    Value { text: "Folders and first pages for each campaign"; }
+                    Button { text: "Create structure"; clicked => { root.create-structure(); } }
                 }
                 Hint {
                     text: (root.notes-folder == "" ? "Suggestion: " + root.notes-suggestion + ". " : "")

@@ -187,6 +187,9 @@ pub struct Request {
     /// Save the answer as suggestions for pages instead.
     #[serde(default)]
     pub pages: bool,
+    /// Whether `summary` asks for a recap. That is not saved, but reported as an answer.
+    #[serde(default)]
+    pub recap: bool,
     /// Answer this instead. `session` doesn't matter then.
     #[serde(default)]
     pub question: Option<Question>,

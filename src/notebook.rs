@@ -79,7 +79,7 @@ fn replace(text: &str, id: &str, content: &str, mode: Mode) -> Option<String> {
 }
 
 /// All notes in a folder and below, but nothing hidden.
-fn notes(folder: &Path) -> Vec<PathBuf> {
+pub(crate) fn notes(folder: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
     for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
         let (path, Ok(kind)) = (entry.path(), entry.file_type()) else { continue };
@@ -96,11 +96,11 @@ fn notes(folder: &Path) -> Vec<PathBuf> {
     found
 }
 
-fn stem(path: &Path) -> String {
+pub(crate) fn stem(path: &Path) -> String {
     path.file_stem().unwrap_or_default().to_string_lossy().into()
 }
 
-fn write(path: &Path, text: &str) -> io::Result<()> {
+pub(crate) fn write(path: &Path, text: &str) -> io::Result<()> {
     if fs::read_to_string(path).is_ok_and(|old| old == text) {
         return Ok(());
     }
@@ -114,7 +114,7 @@ fn session_id(session: &Session) -> String {
     session.folder.file_name().unwrap_or_default().to_string_lossy().replace(' ', "_")
 }
 
-fn campaign_folder(root: &Path, campaign: &str) -> PathBuf {
+pub(crate) fn campaign_folder(root: &Path, campaign: &str) -> PathBuf {
     root.join(file_name(campaign))
 }
 
@@ -257,11 +257,38 @@ pub fn move_session(root: &Path, old: &Session, new: &Session) -> io::Result<()>
     }
 }
 
+/// Folders for pages, by their kind.
+const FOLDERS: [(&str, &str); 5] = [("character", "Characters"), ("place", "Places"), ("faction", "Factions"),
+    ("item", "Items"), ("lore", "Lore")];
+
+/// Set up a campaign's folder. Returns what was missing; nothing that exists is changed.
+pub fn create_structure(root: &Path, campaign: &str) -> io::Result<Vec<String>> {
+    if !root.is_dir() {
+        return Err(io::Error::new(io::ErrorKind::NotFound, format!("{} does not exist.", root.display())));
+    }
+    let folder = campaign_folder(root, campaign);
+    let mut created = Vec::new();
+    for name in FOLDERS.iter().map(|(_, name)| *name).chain(["Sessions"]) {
+        if !folder.join(name).exists() {
+            fs::create_dir_all(folder.join(name))?;
+            created.push(name.to_owned());
+        }
+    }
+    if !folder.join(format!("{}.md", file_name(campaign))).exists() {
+        link_sessions(root, campaign)?;
+        created.push(file_name(campaign));
+    }
+    if crate::threads::create(root, campaign)? {
+        created.push(crate::threads::NAME.into());
+    }
+    Ok(created)
+}
+
 /// The names of a campaign's pages, latest first: people, places and so on.
 pub fn names(root: &Path, campaign: &str) -> Vec<String> {
     let folder = campaign_folder(root, campaign);
     let mut pages: Vec<_> = notes(&folder).into_iter()
-        .filter(|path| fs::read_to_string(path).is_ok_and(|text| !text.contains(MARK)))
+        .filter(|path| fs::read_to_string(path).is_ok_and(|text| !text.contains(MARK) && !crate::threads::is_page(&text)))
         .map(|path| (fs::metadata(&path).and_then(|m| m.modified()).ok(), stem(&path))).collect();
     pages.sort_by(|a, b| b.cmp(a));
     pages.into_iter().map(|(_, name)| name).filter(|name| (2..=40).contains(&name.chars().count())
@@ -297,14 +324,14 @@ pub struct Page {
 }
 
 /// Whether a page has the property `private: true`.
-fn is_private(text: &str) -> bool {
+pub(crate) fn is_private(text: &str) -> bool {
     let Some(rest) = text.strip_prefix("---\n") else { return false };
     rest.lines().take_while(|line| *line != "---").filter_map(|line| line.split_once(':'))
         .any(|(name, value)| name.trim() == "private" && value.trim() == "true")
 }
 
 /// Leave out what is between `%%`, which Obsidian hides too.
-fn without_comments(text: &str) -> String {
+pub(crate) fn without_comments(text: &str) -> String {
     text.split("%%").step_by(2).collect::<Vec<_>>().concat().trim().into()
 }
 
@@ -351,7 +378,10 @@ pub fn add_to_page(root: &Path, session: &Session, name: &str, kind: &str, text:
     let addition = format!("## [[{note}]]\n\n{text}\n");
     let Some(path) = page(root, &campaign.name, name) else {
         let kind: String = kind.chars().filter(|c| c.is_alphanumeric() || *c == ' ').take(30).collect();
-        let path = campaign_folder(root, &campaign.name).join(format!("{}.md", file_name(name)));
+        let folder = campaign_folder(root, &campaign.name);
+        let wanted = kind.trim().to_lowercase();
+        let place = FOLDERS.iter().find(|(kind, _)| *kind == wanted).map(|(_, name)| folder.join(name)).filter(|path| path.is_dir());
+        let path = place.unwrap_or(folder).join(format!("{}.md", file_name(name)));
         return write(&path, &format!("---\ntype: {}\n---\n\n{addition}", kind.trim())).map(|()| true);
     };
     let old = fs::read_to_string(&path)?;

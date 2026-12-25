@@ -58,11 +58,11 @@ export component PagesDialog inherits Window {
     callback edited(int, string);
     callback again;
     callback add;
-    title: "Update your pages";
+    title: "Update your pages and open threads";
     wide: 760px;
     Label {
         text: root.pages.length == 0 ? "The model found nothing to add."
-            : "Ticked texts are added at the end of their page, under a link to this session. Nothing on your pages is changed or removed. Check them first: the model can get things wrong.";
+            : "Ticked texts are added at the end of their page, under a link to this session. Open threads go to a list of their own, where the ones that are done get ticked off. Nothing is removed. Check everything first: the model can get things wrong.";
     }
     if root.pages.length > 0: ScrollView {
         vertical-stretch: 1;
@@ -77,8 +77,7 @@ export component PagesDialog inherits Window {
                 HorizontalLayout {
                     spacing: 8px;
                     CheckBox { text: page.name; checked: page.chosen; toggled => { root.toggled(i, self.checked); } }
-                    Label { text: page.about; opacity: 0.7; vertical-alignment: center; }
-                    Rectangle { horizontal-stretch: 1; }
+                    Label { horizontal-stretch: 1; min-width: 0px; text: page.about; opacity: 0.7; vertical-alignment: center; }
                 }
                 TextEdit { height: 88px; text: page.text; wrap: word-wrap; edited(text) => { root.edited(i, text); } }
             }
@@ -88,7 +87,7 @@ export component PagesDialog inherits Window {
         spacing: 8px;
         Button { text: "Ask again…"; clicked => { root.again(); } }
         Rectangle { horizontal-stretch: 1; }
-        Button { text: "Add " + root.chosen + " to pages"; primary: true; enabled: root.chosen > 0; clicked => { root.add(); } }
+        Button { text: "Save " + root.chosen + " to notes"; primary: true; enabled: root.chosen > 0; clicked => { root.add(); } }
         Button { text: "Close"; clicked => { root.closed(); } }
     }
 }
