@@ -22,6 +22,7 @@ use crate::transcript::{self, Choices, Job, LOCAL_MODELS, Request, SERVICES, Tra
 use crate::notebook::{self, Mode as NoteMode, Outcome};
 use crate::pages;
 use crate::ask::{self, Exchange, Question};
+use crate::remote::{Now, Reply, Server, Wish};
 use crate::service_key;
 use crate::after::{After, Step};
 use crate::pages::Thread;
@@ -164,6 +165,8 @@ pub struct App {
     recap: Option<PathBuf>,
     /// The recap that is being written.
     recapping: Option<(PathBuf, Job)>,
+    /// Wishes from global shortcuts.
+    remote: Option<Server>,
     /// When to remind that the recording is paused.
     remind_due: Instant,
     /// When to save notes taken while recording.
@@ -233,6 +236,7 @@ impl App {
             asking: None,
             last_step: None,
             recap: None,
+            remote: Server::start(),
             remind_due: Instant::now(),
             notes_due: None,
             backup_due: Instant::now(),
@@ -429,6 +433,10 @@ impl App {
     /// The folder of the session that is shown.
     pub fn current_folder(&self) -> Option<PathBuf> {
         Some(self.sessions.get(self.current?)?.folder.clone())
+    }
+
+    pub fn recording_folder(&self) -> Option<PathBuf> {
+        self.recording.as_ref().map(|recording| recording.session.folder.clone())
     }
 
     pub fn is_recording(&self) -> bool {
@@ -1106,20 +1114,81 @@ impl App {
 
     /// Write something down, with the time.
     pub fn add_note(&mut self, text: &str) {
+        let Some(time) = self.recording.as_ref().map(Recording::elapsed) else { return };
+        if !text.trim().is_empty() {
+            self.note_at(time, text);
+            self.window().set_marker_text("".into());
+        }
+    }
+
+    fn note_at(&mut self, time: f64, text: &str) {
         let Some(recording) = &mut self.recording else { return };
-        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        if text.is_empty() {
-            return;
-        }
-        let (time, notes) = (format_time(recording.elapsed()), &mut recording.session.notes);
-        if !notes.is_empty() && !notes.ends_with('\n') {
-            notes.push('\n');
-        }
-        *notes += &format!("- {time} {text}\n");
-        let (window, notes) = (self.window.unwrap(), SharedString::from(notes.as_str()));
-        window.set_live_notes(notes);
-        window.set_marker_text("".into());
+        recording.session.add_note(time, text);
+        let notes = SharedString::from(recording.session.notes.as_str());
+        self.window().set_live_notes(notes);
         self.save_recording();
+    }
+
+    /// Do what a global shortcut asks for. The window may not be visible, so tell what happened.
+    fn fulfil(&mut self, wish: Wish) -> Reply {
+        let elapsed = self.recording.as_ref().map(Recording::elapsed);
+        let nothing = || "Nothing is being recorded.".to_owned();
+        match wish {
+            Wish::Status => {
+                let recording = self.recording.as_ref().ok_or_else(nothing)?;
+                return Ok(Some(Now { session: recording.session.folder.clone(), title: recording.session.title.clone(),
+                    at: recording.elapsed(), paused: recording.paused.is_some() }));
+            }
+            Wish::Note { session, at, text } => {
+                if self.recording.as_ref().is_some_and(|r| r.session.folder == session) {
+                    self.note_at(at.clamp(0.0, elapsed.unwrap_or(0.0)), &text);
+                    return Ok(None);
+                }
+                // The recording was stopped while someone was still writing.
+                if session.parent() != Some(&*self.library) {
+                    return Err("This session is gone.".into());
+                }
+                self.save_now();
+                let problem = |error: std::io::Error| format!("Can't save the note: {error}");
+                let index = self.sessions.iter().position(|s| s.folder == session);
+                let mut stopped = match index {
+                    Some(index) => self.sessions[index].clone(),
+                    None => Session::load(&session).map_err(problem)?,
+                };
+                stopped.add_note(at, &text);
+                stopped.save().map_err(problem)?;
+                if let Some(index) = index {
+                    if self.current == Some(index) {
+                        self.window().set_notes(stopped.notes.as_str().into());
+                    }
+                    self.sessions[index] = stopped;
+                }
+                self.update_note(&session, NoteMode::Update);
+            }
+            Wish::Marker { at, text } => {
+                let elapsed = elapsed.ok_or_else(nothing)?;
+                let time = at.unwrap_or(elapsed).clamp(0.0, elapsed);
+                self.mark_at(time, &text);
+                notify(&format!("Marker added at {}", format_time(time)), text.trim(), false);
+            }
+            Wish::Pause => {
+                self.recording.as_ref().ok_or_else(nothing)?;
+                self.toggle_pause();
+                let paused = self.recording.as_ref().is_some_and(|r| r.paused.is_some());
+                notify(if paused { "Recording paused" } else { "Recording goes on" }, "", false);
+            }
+            Wish::Record => {
+                if elapsed.is_none() && !self.window().get_can_record() {
+                    return Err("Choose what to record first.".into());
+                }
+                self.toggle_recording();
+                if self.is_recording() == elapsed.is_some() {
+                    return Err("Please look at the window of PnP Recorder.".into());
+                }
+                notify(if self.is_recording() { "Recording" } else { "Recording stopped" }, "", false);
+            }
+        }
+        Ok(None)
     }
 
     pub fn live_notes_edited(&mut self, text: &str) {
@@ -1129,11 +1198,16 @@ impl App {
     }
 
     pub fn mark(&mut self, text: &str) {
+        if let Some(time) = self.recording.as_ref().map(Recording::elapsed) {
+            self.mark_at(time, text);
+            self.window().set_marker_text("".into());
+        }
+    }
+
+    fn mark_at(&mut self, time: f64, text: &str) {
         let Some(recording) = &mut self.recording else { return };
-        let time = recording.elapsed();
         recording.session.add_marker(time, text.trim());
         let saved = recording.session.save();
-        self.window().set_marker_text("".into());
         self.window().set_info(format!("Marker added at {}", format_time(time)).into());
         self.info_due = Instant::now() + Duration::from_secs(5);
         if let Err(error) = saved {
@@ -2634,6 +2708,7 @@ impl App {
             let _ = self.backup.take().map(|backup| backup.recv_timeout(Duration::from_secs(5)));
         }
         self.player.pause();
+        self.remote = None;
         self.bot.link = None;
         self.job = None;
         self.rows.clear();
@@ -3032,6 +3107,9 @@ impl App {
             notify("The recording is still paused", "Click “Resume” to go on recording.", true);
         }
         self.follow_backup();
+        while let Some((wish, reply)) = self.remote.as_ref().and_then(|remote| remote.wishes.try_recv().ok()) {
+            let _ = reply.send(self.fulfil(wish));
+        }
         self.watch_sources();
         self.go_on();
         if Instant::now() >= self.info_due {
@@ -3215,6 +3293,8 @@ fn connect(window: &AppWindow, app: &Shared) {
     on!(on_save_summary_key, |app| app.save_key(true));
     on!(on_notes_use_suggestion, |app| app.use_notes(Some(suggested_notes())));
     on!(on_notes_create_structure, |app| app.create_structure());
+    window.set_can_change_shortcuts(std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|desktop| desktop.contains("KDE")));
+    window.on_change_shortcuts(|| drop(thread::spawn(|| command("systemsettings").arg("kcm_keys").status())));
     on!(on_choose_backup, |app| app.choose_backup());
     on!(on_stop_backup, |app| app.use_backup(None));
     on!(on_notes_choose, |app| app.choose_notes());

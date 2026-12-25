@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use pnp_recorder::app::{App, start_ticking};
 use pnp_recorder::pipewire::{Running, command};
+use pnp_recorder::remote::{Wish, ask};
 use slint::platform::{Key, PointerEventButton, WindowEvent};
 use slint::{ComponentHandle, Model, LogicalPosition, SharedString};
 
@@ -44,6 +45,7 @@ fn main() {
     let mut players = vec![start_app("aa-first"), start_app("zz-last")];
     let weak = window.as_weak();
     let (mut step, mut setup) = (0, 0);
+    let mut from_afar = None;
     let driver = slint::Timer::default();
     driver.start(slint::TimerMode::Repeated, Duration::from_millis(900), move || {
         let ui = weak.unwrap();
@@ -155,9 +157,23 @@ fn main() {
                 assert!(ui.get_paused() && ui.get_clock().as_str() <= "0:00:02", "{}", ui.get_clock()); // stands still
                 click(245.0, 580.0); // go on
                 assert!(!ui.get_paused());
+                // As global shortcuts do. This waits for the app, so it needs a thread.
+                let session = app.borrow().recording_folder().unwrap();
+                from_afar = Some(std::thread::spawn(move || {
+                    let now = ask(&Wish::Status).unwrap().unwrap();
+                    assert!(now.session == session && !now.paused && now.title.starts_with("Curse of Strahd #7"));
+                    ask(&Wish::Note { session: now.session, at: 0.2, text: "Far  away".into() }).unwrap();
+                    ask(&Wish::Marker { at: None, text: "From afar".into() }).unwrap();
+                    ask(&Wish::Pause).unwrap();
+                    assert!(ask(&Wish::Status).unwrap().unwrap().paused);
+                    ask(&Wish::Pause).unwrap();
+                    now.at
+                }));
                 send(WindowEvent::CloseRequested);
             }
             6 => {
+                assert!(from_afar.take().unwrap().join().unwrap() > 0.0);
+                assert!(ui.get_live_notes().ends_with("By hand\n- 0:00:00 Far away\n"), "{}", ui.get_live_notes());
                 shot("closing");
                 assert_eq!(ui.get_dialog_title(), "Still recording");
                 press(Key::Escape.into());
@@ -167,8 +183,20 @@ fn main() {
                 assert_eq!(ui.get_tab(), 1);
                 assert!(ui.get_discord_mode() == 2 && !ui.get_discord_locked() && ui.get_players().row_count() == 0);
             }
-            7 => press(' '.into()),
+            7 => {
+                press(' '.into());
+                let session = app.borrow().current_folder().unwrap();
+                from_afar = Some(std::thread::spawn(move || {
+                    assert_eq!(ask(&Wish::Status), Err("Nothing is being recorded.".into()));
+                    assert!(ask(&Wish::Pause).is_err());
+                    assert!(ask(&Wish::Note { session: "/tmp".into(), at: 1.0, text: "x".into() }).is_err());
+                    ask(&Wish::Note { session, at: 1.0, text: "Late".into() }).unwrap(); // was still being typed
+                    1.0
+                }));
+            }
             8 => {
+                from_afar.take().unwrap().join().unwrap();
+                assert!(ui.get_notes().ends_with("- 0:00:01 Late\n"), "{}", ui.get_notes());
                 assert!(ui.get_playing());
                 click(282.0, 423.0);
                 assert!(!ui.get_playing());

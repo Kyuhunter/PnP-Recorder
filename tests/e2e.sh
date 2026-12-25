@@ -19,7 +19,7 @@ node 'node.name=dndtest-mic node.description="Test Mic" media.class=Audio/Source
 node 'node.name=dndtest-sink media.class=Audio/Sink audio.position=[ FL FR ]'
 for _ in $(seq 30); do pw-dump | grep -q dndtest-sink && ready=1 && break; sleep 0.1; done
 [ -n "${ready:-}" ] || { echo "could not create the silent test devices"; exit 1; }
-export XDG_CONFIG_HOME="$work/config" E2E_TONE="$work/tone.wav" E2E_LIBRARY="$work/library" E2E_SHOTS="$work"
+export PNP_SOCKET="$work/socket" XDG_CONFIG_HOME="$work/config" E2E_TONE="$work/tone.wav" E2E_LIBRARY="$work/library" E2E_SHOTS="$work"
 folder=$(PATH="$work/bin:$PATH" timeout 45 target/quick/examples/e2e | tee /dev/stderr | tail -1)
 python3 - "$folder" "$work/library/mix.mp3" <<'PY'
 import array, json, subprocess, sys

@@ -1,0 +1,52 @@
+import { Button, LineEdit, Palette } from "std-widgets.slint";
+
+// For a note while another program is in front.
+export component NoteWindow inherits Window {
+    in property <string> about; // the time and session
+    in property <string> error;
+    in-out property <string> text;
+    callback done(string, bool); // whether it is a marker
+    callback cancel;
+    out property <bool> focused: field.has-focus;
+    title: "Quick note";
+    icon: @image-url("icon.svg");
+    no-frame: true;
+    always-on-top: true;
+    width: 620px;
+    height: content.preferred-height;
+    background: Palette.background;
+    forward-focus: field;
+    Rectangle { border-width: 2px; border-color: Palette.accent-background; }
+    FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Escape) { root.cancel(); return accept; }
+            if (event.modifiers.control && event.text == "m") { root.done(root.text, true); return accept; }
+            reject
+        }
+        content := VerticalLayout {
+            padding: 16px;
+            spacing: 10px;
+            Text {
+                text: root.error != "" ? root.error : root.about;
+                color: Palette.foreground;
+                opacity: root.error != "" ? 1 : 0.7;
+                font-weight: root.error != "" ? 700 : 400;
+                overflow: elide;
+                min-width: 0px;
+            }
+            field := LineEdit {
+                font-size: 17px;
+                text <=> root.text;
+                placeholder-text: "What just happened?";
+                accepted(text) => { if (text != "") { root.done(text, false); } }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Button { text: "Add note (Enter)"; primary: true; enabled: root.text != ""; clicked => { root.done(root.text, false); } }
+                Button { text: "Add marker (Ctrl+M)"; clicked => { root.done(root.text, true); } }
+                Rectangle { horizontal-stretch: 1; }
+                Button { text: "Cancel (Esc)"; clicked => { root.cancel(); } }
+            }
+        }
+    }
+}

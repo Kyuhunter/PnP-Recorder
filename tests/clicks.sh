@@ -40,17 +40,18 @@ chmod +x "$work/bin/notify-send" "$work/bin/pw-play" "$work/bin/gio" "$work/bin/
 printf '{"library": "%s", "silence": 2, "sources": [["app:discord", "Discord"]]}' "$work/library" \
     > "$work/config/pnp-recorder/settings.json"
 export PNP_BOT="$PWD/tests/fake-bot.py" PNP_TRANSCRIBE="$PWD/tests/fake-transcribe.py"
-export XDG_CONFIG_HOME="$work/config" E2E_TONE="$work/tone.wav" E2E_SHOTS="$work"
-cargo build -q --profile quick --example clicks --example resume
+export PNP_SOCKET="$work/socket" XDG_CONFIG_HOME="$work/config" E2E_TONE="$work/tone.wav" E2E_SHOTS="$work"
+cargo build -q --profile quick --example clicks --example resume --example overlay
+timeout 10 target/quick/examples/overlay
 PATH="$work/bin:$PATH" timeout 40 target/quick/examples/clicks
 PATH="$work/bin:$PATH" E2E_RESUMED=1 timeout 20 target/quick/examples/resume
 python3 - "$work/library" <<'PY'
 import glob, json, sys
 sessions = [json.load(open(p)) for p in sorted(glob.glob(sys.argv[1] + "/*/session.json"))]
 assert len(sessions) == 2 and all(s["duration"] for s in sessions), sessions
-assert [m["text"] for m in sessions[0]["markers"]] == ["Thorin joined", "hi m", "Break"]
-assert sessions[0]["notes"].endswith(" Met a bat\nBy hand"), sessions[0]["notes"]
-assert open(sys.argv[1] + "/../bot-pauses").read() == "pause\nresume\n"
+assert [m["text"] for m in sessions[0]["markers"]] == ["Thorin joined", "hi m", "Break", "From afar", "Break"], sessions[0]["markers"]
+assert sessions[0]["notes"].endswith(" Met a bat\nBy hand\n- 0:00:00 Far away\n- 0:00:01 Late\n"), sessions[0]["notes"]
+assert open(sys.argv[1] + "/../bot-pauses").read() == "pause\nresume\n" * 2 # by button and by shortcut
 for session, number in zip(sessions, (77, 8)): # the first one was moved
     assert session["campaign"] == {"name": "Curse of Strahd", "number": number}, session
     assert session["title"] == f"Curse of Strahd #{number} - {session['created'][:10]}", session
@@ -90,6 +91,7 @@ assert len(copies) == 2 and files(copies[0] + "/*.pnpa") + files(copies[0] + "/*
 for original in glob.glob(first + "/*.json") + glob.glob(first + "/*.md") + glob.glob(first + "/*.txt"):
     assert open(original).read() == open(copies[0] + "/" + original.rsplit("/", 1)[1]).read(), original
 notified = open(sys.argv[1] + "/../notified").read()
+assert "Marker added at 0:00:0" in notified and "Recording paused" in notified and "Recording goes on" in notified, notified
 assert "zz-last has been silent for 2 seconds." in notified, notified
 assert "The bot stopped unexpectedly." in notified and "suggestions for your notes." in notified, notified
 print("click check passed")

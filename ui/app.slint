@@ -11,6 +11,7 @@ import { RecapDialog } from "recap.slint";
 import { SummaryDialog } from "summary.slint";
 import { LineItem, TranscribeDialog, TranscriptView } from "transcribe.slint";
 export { LineItem }
+export { NoteWindow } from "overlay.slint";
 
 export struct SourceItem {
     heading: string,
@@ -294,6 +295,8 @@ export component AppWindow inherits Window {
     in-out property <bool> correct-remember;
     in property <string> correct-campaign;
     callback toggle-pause;
+    in property <bool> can-change-shortcuts;
+    callback change-shortcuts;
     callback add-note(string);
     callback live-notes-edited(string);
     callback choose-backup;
@@ -419,6 +422,10 @@ export component AppWindow inherits Window {
                 } else if (root.tab == 1) {
                     root.add-marker();
                 }
+                return accept;
+            }
+            if (event.modifiers.control && event.text == "p" && root.recording) {
+                root.toggle-pause();
                 return accept;
             }
             if (root.tab == 1 && root.current-session >= 0) {
@@ -648,9 +655,9 @@ export component AppWindow inherits Window {
                         clicked => { keys.focus(); root.toggle-recording(); }
                     }
                     if root.recording: Button {
-                        width: 110px;
+                        width: 150px;
                         height: 48px;
-                        text: root.paused ? "Resume" : "Pause";
+                        text: root.paused ? "Resume (Ctrl+P)" : "Pause (Ctrl+P)";
                         primary: root.paused;
                         clicked => { keys.focus(); root.toggle-pause(); }
                     }
@@ -735,6 +742,8 @@ export component AppWindow inherits Window {
                 choose-backup => { root.choose-backup(); }
                 stop-backup => { root.stop-backup(); }
                 costs: root.costs;
+                can-change-shortcuts: root.can-change-shortcuts;
+                change-shortcuts => { root.change-shortcuts(); }
                 costs-checked: root.costs-checked;
                 notes-suggestion: root.notes-suggestion;
                 online <=> root.transcribe-online;

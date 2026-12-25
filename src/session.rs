@@ -248,6 +248,15 @@ impl Session {
         bytes.as_chunks::<2>().0.iter().map(|b| u16::from_le_bytes(*b)).collect()
     }
 
+    /// Add a line to the notes, with its time.
+    pub fn add_note(&mut self, time: f64, text: &str) {
+        if !self.notes.is_empty() && !self.notes.ends_with('\n') {
+            self.notes.push('\n');
+        }
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        self.notes += &format!("- {} {text}\n", format_time(time));
+    }
+
     /// Add a marker and return its position in the list.
     pub fn add_marker(&mut self, time: f64, text: &str) -> usize {
         let time = (time * 100.0).round() / 100.0;

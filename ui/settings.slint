@@ -141,6 +141,8 @@ export component SettingsPage inherits ScrollView {
     in property <string> backup-status;
     in property <string> costs;
     in property <string> costs-checked;
+    in property <bool> can-change-shortcuts;
+    callback change-shortcuts;
     callback choose-backup;
     callback stop-backup;
     in property <string> notes-suggestion;
@@ -349,6 +351,20 @@ export component SettingsPage inherits ScrollView {
                 TextEdit { height: 170px; text <=> root.system-prompt; wrap: word-wrap; edited(text) => { root.prompt-edited(text); } }
                 Hint {
                     text: "Tells the model how to write summaries, for all campaigns. What the summary should contain is asked for each time, and remembered. API keys are kept in your password store.";
+                }
+
+                Heading { text: "Shortcuts that work in every program"; }
+                Setting { name: "Meta+Shift+N"; Value { text: "Quick note, in a small window on top of the others"; } }
+                Setting { name: "Meta+Shift+M"; Value { text: "Add a marker"; } }
+                Setting { name: "Meta+Shift+P"; Value { text: "Pause the recording, or go on"; } }
+                Setting {
+                    name: "No keys yet";
+                    Value { text: "Start or stop recording"; }
+                    if root.can-change-shortcuts: Button { text: "Change keys…"; clicked => { root.change-shortcuts(); } }
+                }
+                Hint {
+                    text: root.can-change-shortcuts ? "These are the default keys. If you change them in the system settings, this list stays the same. The app has to be open."
+                        : "The keys are set up for KDE. On other desktops, add shortcuts for the commands pnp-recorder note, marker, pause and record. The app has to be open.";
                 }
 
                 Heading { text: "Costs"; }

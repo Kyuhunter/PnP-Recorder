@@ -1,6 +1,9 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use pnp_recorder::app::{App, start_ticking};
+use pnp_recorder::overlay;
+use pnp_recorder::pipewire::command;
+use pnp_recorder::remote::{self, Wish};
 use slint::ComponentHandle;
 
 static INTERRUPTED: AtomicBool = AtomicBool::new(false);
@@ -9,6 +12,22 @@ extern "C" fn interrupt(_signal: libc::c_int) {
     INTERRUPTED.store(true, Ordering::Relaxed);
 }
 
+
+/// Do what a global shortcut stands for.
+fn run_command(name: &str) -> Result<(), String> {
+    let wish = match name {
+        "note" => {
+            let now = remote::ask(&Wish::Status)?.ok_or("Nothing is being recorded.")?;
+            let window = overlay::open(now, remote::ask).map_err(|e| e.to_string())?;
+            return window.run().map_err(|e| e.to_string());
+        }
+        "marker" => Wish::Marker { at: None, text: String::new() },
+        "pause" => Wish::Pause,
+        "record" => Wish::Record,
+        _ => return Err("Usage: pnp-recorder [note | marker | pause | record]".into()),
+    };
+    remote::ask(&wish).map(drop)
+}
 
 fn main() -> Result<(), slint::PlatformError> {
     // SAFETY: called before any other thread exists; the handler only stores a flag.
@@ -19,6 +38,14 @@ fn main() -> Result<(), slint::PlatformError> {
         let handler = interrupt as extern "C" fn(libc::c_int) as libc::sighandler_t;
         libc::signal(libc::SIGINT, handler);
         libc::signal(libc::SIGTERM, handler);
+    }
+    if let Some(name) = std::env::args().nth(1) {
+        if let Err(error) = run_command(&name) {
+            eprintln!("{error}");
+            let _ = command("notify-send").args(["-a", "PnP Recorder", "-i", "pnp-recorder", "--", "PnP Recorder", &error]).status();
+            std::process::exit(1);
+        }
+        return Ok(());
     }
     let (window, app) = App::start()?;
     slint::set_xdg_app_id("pnp-recorder")?; // needs the window to exist, but not be shown

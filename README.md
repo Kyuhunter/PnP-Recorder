@@ -187,6 +187,20 @@ This doesn't apply to pages that you include with `[[Page]]` yourself.
 - **Notes:** type into the field at the bottom and press Enter. The line is added to the session's notes with
   the time, and helps the summary later. **Add marker** marks the moment in the recording instead.
 
+### Shortcuts in every program
+
+These work while a game or browser is in front, as long as PnP Recorder is open:
+
+| Keys | Command | |
+|---|---|---|
+| Meta+Shift+N | `pnp-recorder note` | opens a small window for a note or marker; it gets the time when you pressed the keys |
+| Meta+Shift+M | `pnp-recorder marker` | adds a marker |
+| Meta+Shift+P | `pnp-recorder pause` | pauses, or goes on |
+| none yet | `pnp-recorder record` | starts or stops recording |
+
+In KDE, `install-launcher.sh` sets them up, and you can change them in the system settings under **Shortcuts**. On other desktops,
+add shortcuts for these commands by hand.
+
 ## Previously on…
 
 **Previously on…** on the Record tab writes a short recap to read aloud before you start. It is made from the campaign's
