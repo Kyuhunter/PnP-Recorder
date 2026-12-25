@@ -140,10 +140,23 @@ fn main() {
                 assert_eq!(ui.get_discord_mode(), 2);
                 shot("players");
                 click(400.0, 630.0); // the marker field
-                "hi m".chars().for_each(|c| press(c.into()));
+                "Met  a bat ".chars().for_each(|c| press(c.into()));
                 press(Key::Return.into());
+                assert!(ui.get_live_notes().starts_with("- 0:00:0") && ui.get_live_notes().ends_with(" Met a bat\n"), "{}", ui.get_live_notes());
+                assert!(ui.get_marker_text().is_empty());
+                "hi m".chars().for_each(|c| press(c.into()));
+                ui.invoke_mark(ui.get_marker_text());
+                click(245.0, 580.0); // pause
+                assert!(ui.get_paused() && app.borrow().is_recording());
+                ui.invoke_live_notes_edited((ui.get_live_notes() + "By hand").into());
+                shot("paused");
             }
-            5 => send(WindowEvent::CloseRequested),
+            5 => {
+                assert!(ui.get_paused() && ui.get_clock().as_str() <= "0:00:02", "{}", ui.get_clock()); // stands still
+                click(245.0, 580.0); // go on
+                assert!(!ui.get_paused());
+                send(WindowEvent::CloseRequested);
+            }
             6 => {
                 shot("closing");
                 assert_eq!(ui.get_dialog_title(), "Still recording");
@@ -207,7 +220,7 @@ fn main() {
                 assert!(ui.get_service_key().is_empty() && ui.get_saving_key());
                 ui.set_tab(1);
                 ui.invoke_open_transcribe();
-                assert_eq!(ui.get_transcribe_how(), "Groq, whisper-large-v3-turbo. Language: German.");
+                assert_eq!(ui.get_transcribe_how(), "Groq, whisper-large-v3-turbo. Language: German. There is about a minute of speech. Costs less than $0.01.");
                 shot("ask-online");
                 ui.invoke_transcribe_closed(true);
                 assert!(!ui.get_transcribe_asking() && ui.get_panel() == 1);
@@ -303,6 +316,15 @@ fn main() {
                 assert!(ui.get_notes_folder().is_empty() && !ui.get_notes_has_note());
                 let notes = std::path::PathBuf::from(std::env::var("E2E_SHOTS").unwrap()).join("notes");
                 app.borrow_mut().use_notes(Some(notes.clone()));
+                let library = notes.with_file_name("library");
+                app.borrow_mut().use_backup(Some(library.join("copy")));
+                assert!(ui.get_dialog_title() == "Can't use this folder" && ui.get_backup_folder().is_empty());
+                press(Key::Return.into());
+                std::fs::create_dir(notes.with_file_name("copy")).unwrap();
+                app.borrow_mut().use_backup(Some(notes.with_file_name("copy")));
+                assert_eq!(ui.get_costs(), "Nothing so far");
+                pnp_recorder::costs::log("summaries", "https://api.mistral.ai/v1", "mistral-5-flash",
+                    pnp_recorder::costs::Usage { sent: 1_000_000, received: 1_000_000, seconds: 0.0 }).unwrap();
                 assert!(ui.get_notes_has_note() && !ui.get_notes_folder().is_empty());
                 shot("notes-on");
                 ui.set_tab(2);
@@ -333,6 +355,7 @@ fn main() {
                 shot("settings-again");
                 send(WindowEvent::PointerScrolled { position: slint::LogicalPosition::new(400.0, 400.0), delta_x: 0.0, delta_y: -2000.0 });
                 shot("settings-end");
+                assert!(ui.get_costs().starts_with("This month: $0.81\nLast month: $0.00\n"), "{}", ui.get_costs());
                 ui.set_tab(1);
                 app.borrow_mut().open_summary();
                 assert_eq!(ui.get_summary_instructions(), "Typed before"); // still there
@@ -373,6 +396,7 @@ fn main() {
                 assert_eq!((ui.get_summary().as_str(), ui.get_summarizing().as_str()), ("They met [[Strahd]].", ""));
                 ui.set_tab(3);
                 assert_eq!(ui.get_messages().row_data(1).unwrap().text, "You promised her help");
+                assert!(ui.get_backup_status().starts_with("Up to date at "), "{}", ui.get_backup_status());
                 shot("answered");
                 ui.set_question("more".into());
                 ui.invoke_ask_question();
@@ -385,6 +409,7 @@ fn main() {
                 ui.set_tab(0);
                 app.borrow_mut().open_summary();
                 assert!(ui.get_summary_about().contains("A gothic land. [[Strahd]]"));
+                assert!(ui.get_summary_how().contains(". Costs "), "{}", ui.get_summary_how());
                 ui.invoke_summary_closed(false);
                 ui.invoke_restore_prompt();
                 assert!(!ui.get_prompt_changed() && ui.get_system_prompt().starts_with("You write the record"));
@@ -452,7 +477,7 @@ fn main() {
                 ui.set_correct_from(word.as_str().into());
                 ui.set_correct_to("Vallaki".into());
                 ui.invoke_correct_edited();
-                assert!(ui.get_correct_found().starts_with("Found "));
+                assert!(ui.get_correct_found().starts_with("Found ") && ui.get_correct_remember());
                 shot("correct");
                 ui.invoke_correct_closed(true);
                 assert_eq!(ui.get_transcript().row_data(0).unwrap().text, "Quite different");
@@ -463,6 +488,10 @@ fn main() {
                 ui.invoke_correct_closed(true);
                 assert_eq!(ui.get_transcript().row_count(), 39);
                 shot("corrected");
+                ui.invoke_edit_session_campaign();
+                assert_eq!(ui.get_campaign_corrections(), format!("{word} → Vallaki"));
+                shot("campaign-corrections");
+                ui.invoke_campaign_closed(true);
                 // Out of its campaign, and back with another number.
                 ui.invoke_open_move();
                 assert_eq!(ui.get_move_campaign(), 1);

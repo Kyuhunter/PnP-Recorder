@@ -44,6 +44,9 @@ for line in sys.stdin:
         report("moved", time=0.5, user=1, name="Ben", what="joined")
         threading.Thread(target=lambda: [(report("levels", levels=[0.5, 0.1]), time.sleep(0.1)) for _ in range(60)],
                          daemon=True).start()
+    elif order["order"] in ("pause", "resume"):
+        open(os.environ["E2E_SHOTS"] + "/bot-pauses", "a").write(order["order"] + "\n")
+        assert order.get("elapsed", 1) > 0 and order.get("started", 1) < time.clock_gettime(time.CLOCK_MONOTONIC)
     else:
         assert order["duration"] > 0
         report("finished", errors=[])

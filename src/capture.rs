@@ -89,6 +89,7 @@ enum Message {
 /// Encodes on its own thread, so a slow disk can't make us lose audio.
 pub struct TrackWriter {
     started: Instant,
+    paused: bool,
     aligner: Aligner,
     sender: Sender<Message>,
     thread: JoinHandle<()>,
@@ -107,10 +108,13 @@ impl TrackWriter {
                 receiver.iter().for_each(drop); // drain, so memory stays bounded
             }
         });
-        Ok(Self { started, aligner: Aligner::default(), sender, thread, error })
+        Ok(Self { started, paused: false, aligner: Aligner::default(), sender, thread, error })
     }
 
     fn push(&mut self, block: Block, peak: f32) {
+        if self.paused {
+            return;
+        }
         let count = self.aligner.push(self.started.elapsed().as_secs_f64(), peak);
         if count > 1 {
             let _ = self.sender.send(Message::Silence(count - 1));
@@ -229,9 +233,24 @@ impl Capture {
         writer.as_ref().map(TrackWriter::error).unwrap_or_default()
     }
 
-    pub fn start_writing(&self, audio: &Path, peaks: &Path, started: Instant) -> std::io::Result<()> {
-        *self.shared.writer.lock().unwrap() = Some(TrackWriter::create(audio, peaks, started)?);
+    pub fn start_writing(&self, audio: &Path, peaks: &Path, started: Instant, paused: bool) -> std::io::Result<()> {
+        let writer = TrackWriter { paused, ..TrackWriter::create(audio, peaks, started)? };
+        *self.shared.writer.lock().unwrap() = Some(writer);
         Ok(())
+    }
+
+    /// Leave out what comes from now on.
+    pub fn pause(&self) {
+        if let Some(writer) = self.shared.writer.lock().unwrap().as_mut() {
+            writer.paused = true;
+        }
+    }
+
+    /// Go on. `started` is later than before, by how long the pause was.
+    pub fn resume(&self, started: Instant) {
+        if let Some(writer) = self.shared.writer.lock().unwrap().as_mut() {
+            (writer.paused, writer.started) = (false, started);
+        }
     }
 
     /// Finish the file. Returns an error message, or an empty string.

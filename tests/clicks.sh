@@ -48,7 +48,9 @@ python3 - "$work/library" <<'PY'
 import glob, json, sys
 sessions = [json.load(open(p)) for p in sorted(glob.glob(sys.argv[1] + "/*/session.json"))]
 assert len(sessions) == 2 and all(s["duration"] for s in sessions), sessions
-assert [m["text"] for m in sessions[0]["markers"]] == ["Thorin joined", "hi m"]
+assert [m["text"] for m in sessions[0]["markers"]] == ["Thorin joined", "hi m", "Break"]
+assert sessions[0]["notes"].endswith(" Met a bat\nBy hand"), sessions[0]["notes"]
+assert open(sys.argv[1] + "/../bot-pauses").read() == "pause\nresume\n"
 for session, number in zip(sessions, (77, 8)): # the first one was moved
     assert session["campaign"] == {"name": "Curse of Strahd", "number": number}, session
     assert session["title"] == f"Curse of Strahd #{number} - {session['created'][:10]}", session
@@ -79,6 +81,14 @@ pages = sys.argv[1] + "/../notes/Curse of Strahd/"
 strahd, ireena = open(pages + "Strahd.md").read(), open(pages + "Characters/Ireena.md").read()
 assert strahd.startswith("Counts are vampires\n\n## [[Curse of Strahd 7 - ") and strahd.endswith("]]\n\nInvited the group\n"), strahd
 assert "type: character" in ireena and "Is in great danger" in ireena and files(pages + "**/Bat*") == [], ireena
+for track in sessions[0]["tracks"][:1]: # the pause is in none of it
+    import os
+    peaks = os.path.getsize(first + "/" + track["file"].rsplit(".", 1)[0] + ".peaks") / 2 / 20
+    assert abs(peaks - sessions[0]["duration"]) < 0.1 and peaks < 1.9, (peaks, sessions[0]["duration"])
+copies = sorted(glob.glob(sys.argv[1] + "/../copy/*"))
+assert len(copies) == 2 and files(copies[0] + "/*.pnpa") + files(copies[0] + "/*.flac") + files(copies[0] + "/*.tmp") == [], copies
+for original in glob.glob(first + "/*.json") + glob.glob(first + "/*.md") + glob.glob(first + "/*.txt"):
+    assert open(original).read() == open(copies[0] + "/" + original.rsplit("/", 1)[1]).read(), original
 notified = open(sys.argv[1] + "/../notified").read()
 assert "zz-last has been silent for 2 seconds." in notified, notified
 assert "The bot stopped unexpectedly." in notified and "suggestions for your notes." in notified, notified

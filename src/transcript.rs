@@ -190,6 +190,9 @@ pub struct Request {
     /// Whether `summary` asks for a recap. That is not saved, but reported as an answer.
     #[serde(default)]
     pub recap: bool,
+    /// What to replace in the finished transcript.
+    #[serde(default)]
+    pub corrections: Vec<(String, String)>,
     /// Answer this instead. `session` doesn't matter then.
     #[serde(default)]
     pub question: Option<Question>,

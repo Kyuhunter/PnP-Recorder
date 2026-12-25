@@ -29,6 +29,12 @@ fn channels(bot: &Bot) -> Vec<VoiceChannel> {
     channels
 }
 
+/// When it was this time on the clock that all programs share.
+fn instant(time: f64) -> Instant {
+    let now = Instant::now();
+    now.checked_sub(Duration::from_secs_f64((clock() - time).max(0.0))).unwrap_or(now)
+}
+
 /// Runs until `stop` is set or no more orders can come. `own` is whose voice the
 /// recorder already gets from the microphone.
 pub fn run(bot: &mut Bot, own: Option<u64>, rename: &dyn Fn(u64, Option<String>), orders: &Receiver<Order>,
@@ -41,7 +47,7 @@ pub fn run(bot: &mut Bot, own: Option<u64>, rename: &dyn Fn(u64, Option<String>)
     let finish = |bot: &mut Bot, call: Option<Call>, duration: Option<f64>| {
         bot.leave();
         let Some(call) = call else { return report(Report::Finished { errors: Vec::new() }) };
-        let duration = duration.unwrap_or(call.players.started.elapsed().as_secs_f64());
+        let duration = duration.unwrap_or(call.players.elapsed());
         let errors = call.players.finish(duration, &call.folder);
         if let Some(nickname) = call.nickname {
             rename(call.guild, nickname);
@@ -63,14 +69,15 @@ pub fn run(bot: &mut Bot, own: Option<u64>, rename: &dyn Fn(u64, Option<String>)
                 if let Some(key) = key.and_then(|key| Key::from_recovery(&key)) {
                     vault::write_with(key);
                 }
-                let now = Instant::now();
-                let started = now.checked_sub(Duration::from_secs_f64((clock() - started).max(0.0))).unwrap_or(now);
+                let started = instant(started);
                 let guild = bot.channels.get(&channel).map_or(0, |c| c.guild);
                 call = Some(Call { players: Players::new(&folder, started, encrypted), folder, guild, nickname: None });
                 if let Err(text) = bot.join(channel) {
                     report(Report::Lost { text });
                 }
             }
+            Ok(Order::Pause { elapsed }) => if let Some(call) = &mut call { call.players.pause(elapsed) },
+            Ok(Order::Resume { started }) => if let Some(call) = &mut call { call.players.resume(instant(started)) },
             Ok(Order::Stop { duration }) => {
                 finish(bot, call.take(), Some(duration));
                 if let Some(error) = fatal {
@@ -117,7 +124,7 @@ pub fn run(bot: &mut Bot, own: Option<u64>, rename: &dyn Fn(u64, Option<String>)
                 let what = if matches!(event, BotEvent::Joined(_)) { "joined" } else { "left" };
                 let name = person_name(bot, user);
                 call.players.log(&format!("{name} {what}"));
-                let time = call.players.started.elapsed().as_secs_f64();
+                let time = call.players.elapsed();
                 report(Report::Moved { time, user, name, what: what.into() });
             }
             BotEvent::Log(text) => { call.players.log(&text); }

@@ -20,6 +20,10 @@ pub enum Order {
     /// `started`, by the `clock` below.
     /// With a key, as text, the tracks are encrypted.
     Record { channel: u64, folder: PathBuf, started: f64, key: Option<String> },
+    /// Ignore what is said from now on. The session is this many seconds long so far.
+    Pause { elapsed: f64 },
+    /// Go on, as if the session had begun at this time.
+    Resume { started: f64 },
     /// Leave, and pad all tracks to this length.
     Stop { duration: f64 },
 }

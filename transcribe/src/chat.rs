@@ -10,7 +10,8 @@ use crate::client::{agent, post};
 /// Anthropic's models need a limit. This leaves room for thinking.
 const LIMIT: u32 = 32_000;
 
-pub fn ask(url: &str, model: &str, key: Option<&str>, prompt: &Prompt) -> Result<String, String> {
+/// `used` is told how many tokens were sent and received, even if the answer is of no use.
+pub fn ask(url: &str, model: &str, key: Option<&str>, prompt: &Prompt, used: &dyn Fn(u64, u64)) -> Result<String, String> {
     // A model on this computer can take very long.
     let agent = agent(Duration::from_secs(4 * 3600));
     let bearer = format!("Bearer {}", key.unwrap_or(""));
@@ -28,6 +29,8 @@ pub fn ask(url: &str, model: &str, key: Option<&str>, prompt: &Prompt) -> Result
             { "role": "user", "content": prompt.user }] }))
     };
     let answer = post(&agent, &format!("{url}/{path}"), &headers, body.to_string().as_bytes(), 4)?;
+    let count = |names: [&str; 2]| names.iter().find_map(|name| answer["usage"][*name].as_u64()).unwrap_or(0);
+    used(count(["input_tokens", "prompt_tokens"]), count(["output_tokens", "completion_tokens"]));
     read(&answer, prompt)
 }
 

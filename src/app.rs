@@ -12,12 +12,12 @@ use std::time::{Duration, Instant};
 use slint::{Color, CloseRequestResponse, ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use crate::bot::{self, Link, Order, Report, VoiceChannel, clock, Setup};
-use crate::capture::Capture;
+use crate::capture::{Capture, from_half};
 use crate::cleanup::{self, Mode, Rule};
 use crate::pipewire::{DISCORD_KEY, Graph, Kind, Source, command};
 use crate::player::{Export, Player, codec};
 use crate::settings::{Settings, default_library, home};
-use crate::session::{Campaign, OWN, Recording, Session, Track, discord_identity, format_time};
+use crate::session::{Campaign, OWN, Recording, Session, Track, days_ago, discord_identity, format_time};
 use crate::transcript::{self, Choices, Job, LOCAL_MODELS, Request, SERVICES, Transcript};
 use crate::notebook::{self, Mode as NoteMode, Outcome};
 use crate::pages;
@@ -25,7 +25,7 @@ use crate::ask::{self, Exchange, Question};
 use crate::service_key;
 use crate::after::{After, Step};
 use crate::pages::Thread;
-use crate::{recap, threads};
+use crate::{backup, costs, recap, threads, turns};
 use crate::watch::{self, State, Watch};
 use crate::summary;
 use crate::vault::{self, Conversion, Encryption, Key, Store};
@@ -40,6 +40,8 @@ const LANGUAGES: [(&str, &str); 13] = [("", "Detect automatically"), ("en", "Eng
     ("pl", "Polish"), ("sv", "Swedish"), ("cs", "Czech"), ("uk", "Ukrainian"), ("ja", "Japanese")];
 const TICK: Duration = Duration::from_millis(50);
 /// After how many seconds of silence to warn, as offered in the settings. 0 is never.
+/// How often to remind that the recording is paused.
+const REMIND: Duration = Duration::from_secs(15 * 60);
 const SILENCES: [u32; 5] = [0, 60, 120, 300, 600];
 
 struct Row {
@@ -115,6 +117,7 @@ enum Then {
 enum Picked {
     Library(PathBuf),
     Notes(PathBuf),
+    Backup(PathBuf),
     Export(PathBuf),
 }
 
@@ -161,6 +164,14 @@ pub struct App {
     recap: Option<PathBuf>,
     /// The recap that is being written.
     recapping: Option<(PathBuf, Job)>,
+    /// When to remind that the recording is paused.
+    remind_due: Instant,
+    /// When to save notes taken while recording.
+    notes_due: Option<Instant>,
+    /// The next copy of all text, and the one being made.
+    backup_due: Instant,
+    backup: Option<Receiver<Result<usize, String>>>,
+    backup_failed: bool,
     /// Looks for silent sources while recording.
     watch: Watch,
     /// The question that is being answered.
@@ -222,6 +233,11 @@ impl App {
             asking: None,
             last_step: None,
             recap: None,
+            remind_due: Instant::now(),
+            notes_due: None,
+            backup_due: Instant::now(),
+            backup: None,
+            backup_failed: false,
             recapping: None,
             watch: Watch::default(),
             correcting: None,
@@ -274,6 +290,8 @@ impl App {
         let silence = app.settings.silence().map_or(0, |limit| limit.as_secs() as u32);
         window.set_silence(SILENCES.iter().position(|s| *s == silence).map_or(-1, |i| i as i32));
         window.set_after_transcribe(app.settings.after.transcribe);
+        window.set_costs_checked(costs::CHECKED.into());
+        app.show_backup("");
         window.set_after_summarize(app.settings.after.summarize);
         window.set_after_pages(app.settings.after.pages);
         let encryption = app.settings.encryption.clone();
@@ -599,6 +617,9 @@ impl App {
             link.send(&Order::Record { channel: id,
                 folder: recording.session.folder.clone(), started: clock() - recording.elapsed(),
                 key: if recording.encrypted { vault::writing_recovery() } else { None } });
+            if recording.paused.is_some() {
+                link.send(&Order::Pause { elapsed: recording.elapsed() });
+            }
             self.remember_channel(id);
         }
         self.show_bot();
@@ -803,6 +824,7 @@ impl App {
         window.set_campaign_system(about.system.into());
         window.set_campaign_setting(about.setting.into());
         window.set_campaign_characters(about.characters.into());
+        window.set_campaign_corrections(about.corrections.into());
         window.set_campaign_asking(true);
     }
 
@@ -821,7 +843,8 @@ impl App {
         window.set_campaign_asking(false);
         if confirmed {
             let about = summary::About { system: window.get_campaign_system().trim().into(),
-                setting: window.get_campaign_setting().trim().into(), characters: window.get_campaign_characters().trim().into() };
+                setting: window.get_campaign_setting().trim().into(), characters: window.get_campaign_characters().trim().into(),
+                corrections: window.get_campaign_corrections().trim().into() };
             self.settings.campaign_about.insert(window.get_campaign_name().into(), about);
             self.save_settings();
             self.show_about();
@@ -1038,6 +1061,9 @@ impl App {
         }
         let window = self.window();
         window.set_recording(false);
+        window.set_paused(false);
+        window.set_live_notes("".into());
+        self.notes_due = None; // saved by now
         window.set_new_title("".into());
         window.set_marker_text("".into());
         window.set_clock(format_time(0.0).into());
@@ -1054,6 +1080,52 @@ impl App {
         self.clean_up();
         self.reload(Some(&session.folder));
         self.update_note(&session.folder, NoteMode::Update);
+    }
+
+    /// Pause the recording, or go on.
+    pub fn toggle_pause(&mut self) {
+        let Some(recording) = &mut self.recording else { return };
+        let captures = self.rows.iter().filter_map(|row| row.capture.as_ref());
+        let order = if recording.paused.is_some() {
+            recording.session.add_marker(recording.elapsed(), "Break");
+            recording.resume(captures);
+            self.watch = Watch::default();
+            Order::Resume { started: clock() - recording.elapsed() }
+        } else {
+            recording.pause(captures);
+            self.remind_due = Instant::now() + REMIND;
+            Order::Pause { elapsed: recording.elapsed() }
+        };
+        let paused = recording.paused.is_some();
+        if let Some(link) = self.bot.link.as_mut().filter(|_| self.bot.asked) {
+            link.send(&order);
+        }
+        self.window().set_paused(paused);
+        self.save_recording();
+    }
+
+    /// Write something down, with the time.
+    pub fn add_note(&mut self, text: &str) {
+        let Some(recording) = &mut self.recording else { return };
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if text.is_empty() {
+            return;
+        }
+        let (time, notes) = (format_time(recording.elapsed()), &mut recording.session.notes);
+        if !notes.is_empty() && !notes.ends_with('\n') {
+            notes.push('\n');
+        }
+        *notes += &format!("- {time} {text}\n");
+        let (window, notes) = (self.window.unwrap(), SharedString::from(notes.as_str()));
+        window.set_live_notes(notes);
+        window.set_marker_text("".into());
+        self.save_recording();
+    }
+
+    pub fn live_notes_edited(&mut self, text: &str) {
+        let Some(recording) = &mut self.recording else { return };
+        recording.session.notes = text.into();
+        self.notes_due.get_or_insert(Instant::now() + Duration::from_secs(1));
     }
 
     pub fn mark(&mut self, text: &str) {
@@ -1192,6 +1264,7 @@ impl App {
 
     pub fn settings_opened(&mut self) {
         self.listed = [None, None]; // there may be new ones
+        self.show_costs();
         self.look_for_keys();
     }
 
@@ -1335,7 +1408,9 @@ impl App {
             return self.message("Please check the service", "Summaries need a service and a model. Choose them in the settings.");
         }
         let name = summary::SERVICES.iter().find(|s| s.1 == choices.url).map_or(&*choices.url, |s| s.0);
-        window.set_summary_how(format!("{name}, {}", choices.model).into());
+        let cost = self.summary_request(session).ok().and_then(|request| request.summary).map_or(String::new(), |prompt|
+            costs::estimate_text(&choices.url, &choices.model, prompt.system.len() + prompt.user.len()));
+        window.set_summary_how(format!("{name}, {}{}{cost}", choices.model, if cost.is_empty() { "" } else { "." }).into());
         window.set_summary_instructions(choices.instructions.as_str().into());
         window.set_summary_previous(choices.previous);
         window.set_summary_has_previous(!self.previous_summary(session).is_empty());
@@ -1397,7 +1472,7 @@ impl App {
         let prompt = summary::prompt(&summary::Material { system: &choices.system, session, lines: &lines,
             instructions: &choices.instructions, setting: &setting, previous: &previous, pages: pages.as_deref() });
         Ok(Request { session: session.folder.clone(), engine: choices.engine(), language: String::new(),
-            audio_keys: Vec::new(), names: Vec::new(), summary: Some(prompt), pages: false, question: None, recap: false })
+            audio_keys: Vec::new(), names: Vec::new(), summary: Some(prompt), pages: false, question: None, recap: false, corrections: Vec::new() })
     }
 
     fn start_summary(&mut self, request: &Request) {
@@ -1487,7 +1562,7 @@ impl App {
         let threads = root.map_or(Vec::new(), |root| threads::open(root, campaign));
         let prompt = recap::prompt(campaign, &about, &sessions, &threads, &self.settings.recap_wishes);
         let request = Request { session: folder.clone(), engine: self.settings.summary.engine(), language: String::new(),
-            audio_keys: Vec::new(), names: Vec::new(), summary: Some(prompt), pages: false, question: None, recap: true };
+            audio_keys: Vec::new(), names: Vec::new(), summary: Some(prompt), pages: false, question: None, recap: true, corrections: Vec::new() };
         self.save_settings();
         match Job::start(&request) {
             Ok(job) => {
@@ -1599,7 +1674,7 @@ impl App {
             before: self.asked.get(&campaign).into_iter().flatten().map(|(exchange, _)| exchange.clone()).collect(),
             campaign: campaign.clone(), text: text.clone() };
         let request = Request { session: self.library.clone(), engine: self.settings.summary.engine(), language: String::new(),
-            audio_keys: Vec::new(), names: Vec::new(), summary: None, pages: false, question: Some(question), recap: false };
+            audio_keys: Vec::new(), names: Vec::new(), summary: None, pages: false, question: Some(question), recap: false, corrections: Vec::new() };
         match Job::start(&request) {
             Ok(job) => {
                 self.asked_campaign = Some(campaign); // stays, even if another one is recorded for
@@ -1691,8 +1766,9 @@ impl App {
         let host = transcript::allowed_host(&choices.url).unwrap_or_default();
         let text = format!("{} ({host}) gets the transcript, the summary, your notes for this session, what you entered about the campaign, the names of \
             your pages, the open threads, and the text of the pages that came up in this session: {}.\n\nPages with the property \
-            “private: true” and text between %% are left out. You decide afterwards what is added.",
-            choices.model, if list.is_empty() { "none yet" } else { &list });
+            “private: true” and text between %% are left out. You decide afterwards what is added.{}",
+            choices.model, if list.is_empty() { "none yet" } else { &list }, costs::estimate_text(&choices.url, &choices.model,
+                request.summary.as_ref().map_or(0, |prompt| prompt.system.len() + prompt.user.len())));
         self.ask("Look for news about your pages and open threads?", &text, "Send", Dialog::Pages(request));
     }
 
@@ -1716,7 +1792,7 @@ impl App {
         let material = summary::Material { system: "", session, lines: &lines, instructions: "", setting: &setting,
             previous: "", pages: Some(&names) };
         let request = Request { session: session.folder.clone(), engine: choices.engine(), language: String::new(),
-            audio_keys: Vec::new(), summary: Some(pages::prompt(&material, &summary, &found, &threads)), names: threads, pages: true, question: None, recap: false };
+            audio_keys: Vec::new(), summary: Some(pages::prompt(&material, &summary, &found, &threads)), names: threads, pages: true, question: None, recap: false, corrections: Vec::new() };
         let list = found.iter().map(|page| page.name.as_str()).collect::<Vec<_>>().join(", ");
         Ok((request, list))
     }
@@ -1823,6 +1899,65 @@ impl App {
         self.message("Your notes are set up", &lines.join("\n"));
     }
 
+    fn choose_backup(&mut self) {
+        let start = self.settings.backup.clone().filter(|p| p.is_dir()).unwrap_or_else(home);
+        let mut kde = command("kdialog");
+        kde.args(["--title", "Where to copy all text", "--getexistingdirectory"]).arg(&start);
+        let mut gnome = command("zenity");
+        gnome.args(["--file-selection", "--directory", "--title=Where to copy all text"]);
+        self.pick(kde, gnome, Picked::Backup);
+    }
+
+    pub fn use_backup(&mut self, folder: Option<PathBuf>) {
+        if let Some(folder) = &folder && let Err(error) = backup::check(&self.library, folder) {
+            return self.message("Can't use this folder", &error);
+        }
+        self.settings.backup = folder;
+        self.save_settings();
+        self.backup = None; // of a copy to another folder
+        (self.backup_due, self.backup_failed) = (Instant::now(), false);
+        self.show_backup("");
+    }
+
+    fn show_backup(&self, status: &str) {
+        let folder = self.settings.backup.as_ref().map(|folder| folder.display().to_string());
+        self.window().set_backup_folder(folder.unwrap_or_default().into());
+        self.window().set_backup_status(status.into());
+    }
+
+    fn start_backup(&mut self) {
+        let Some(target) = self.settings.backup.clone() else { return };
+        let (library, (sender, receiver)) = (self.library.clone(), channel());
+        thread::spawn(move || sender.send(backup::run(&library, &target)));
+        self.backup = Some(receiver);
+    }
+
+    /// Copy what has changed every minute. This finds all changes, whatever made them.
+    fn follow_backup(&mut self) {
+        if let Some(result) = self.backup.as_ref().and_then(|backup| backup.try_recv().ok()) {
+            self.backup = None;
+            self.backup_due = Instant::now() + Duration::from_secs(60);
+            match result {
+                Ok(_) => {
+                    self.backup_failed = false;
+                    self.show_backup(&format!("Up to date at {}.", &days_ago(0)[11..16]));
+                }
+                Err(error) => {
+                    self.show_backup(&format!("Not working: {error}"));
+                    if !std::mem::replace(&mut self.backup_failed, true) {
+                        notify("The text backup is not working", &error, false);
+                    }
+                }
+            }
+        } else if self.backup.is_none() && Instant::now() >= self.backup_due {
+            self.start_backup();
+        }
+    }
+
+    fn show_costs(&self) {
+        self.window().set_costs(costs::overview(&costs::load(), &days_ago(0)).into());
+    }
+
     fn choose_notes(&mut self) {
         let start = self.settings.notes.clone().filter(|p| p.is_dir()).unwrap_or_else(home);
         let mut kde = command("kdialog");
@@ -1885,6 +2020,9 @@ impl App {
         window.set_correct_to("".into());
         window.set_correct_found("".into());
         window.set_correct_summary(true);
+        window.set_correct_remember(true);
+        let campaign = self.current.and_then(|i| self.sessions.get(i)).map_or("", Self::campaign_name);
+        window.set_correct_campaign(campaign.into());
         window.set_correct_asking(true);
     }
 
@@ -1917,6 +2055,11 @@ impl App {
         let mut result = Ok(());
         if !from.is_empty() && !to.is_empty() {
             transcript.replace(&from, &to);
+            if window.get_correct_remember() && from != to {
+                let campaign = window.get_correct_campaign().to_string();
+                self.settings.campaign_about.entry(campaign).or_default().remember(&from, &to);
+                self.save_settings();
+            }
             let (text, count) = transcript::replace_word(&summary::load(&folder), &from, &to);
             if count > 0 && window.get_correct_summary() {
                 result = summary::save(&folder, &text);
@@ -1950,7 +2093,17 @@ impl App {
             format!("On this computer, {}", model.label)
         };
         let language = LANGUAGES.iter().find(|l| l.0 == choices.language).unwrap_or(&LANGUAGES[0]).1;
-        window.set_transcribe_how(format!("{engine}. Language: {}.", language.replace("Detect", "detect")).into());
+        let mut how = format!("{engine}. Language: {}.", language.replace("Detect", "detect"));
+        if let (true, Some(session)) = (choices.online, self.current.and_then(|i| self.sessions.get(i))) {
+            let blocks: usize = session.tracks.iter().filter(|track| !track.muted).flat_map(|track| {
+                let peaks: Vec<f32> = session.peaks(track).into_iter().map(from_half).collect();
+                turns::find_turns(0, &peaks)
+            }).map(|turn| turn.blocks()).sum();
+            let seconds = turns::seconds(blocks);
+            let length = if seconds < 90.0 { "about a minute".into() } else { format!("about {:.0} minutes", seconds / 60.0) };
+            how += &format!(" There is {length} of speech.{}", costs::estimate_speech(&choices.url, &choices.online_model, seconds));
+        }
+        window.set_transcribe_how(how.into());
         window.set_transcribe_asking(true);
     }
 
@@ -1975,16 +2128,23 @@ impl App {
 
     fn transcribe_request(&self, session: &Session) -> Request {
         let choices = &self.settings.transcribe;
+        let mut corrections = Vec::new();
         let mut names: Vec<String> = session.people().into_iter().map(Into::into).collect();
         if let Some(about) = self.settings.campaign_about.get(Self::campaign_name(session)) {
-            let known: Vec<_> = about.names().into_iter().filter(|name| !names.contains(name)).collect();
-            names.extend(known);
+            corrections = about.corrections();
+            // What was corrected before is likely to be said again.
+            let known = about.names().into_iter().chain(corrections.iter().map(|(_, to)| to.clone()));
+            for name in known {
+                if !names.contains(&name) {
+                    names.push(name);
+                }
+            }
         }
         if let (Some(root), Some(campaign)) = (&self.settings.notes, &session.campaign) {
             names.extend(notebook::names(root, &campaign.name));
         }
         Request { session: session.folder.clone(), engine: choices.engine(), language: choices.language.clone(),
-            audio_keys: vault::known_keys(), summary: None, names, pages: false, question: None, recap: false }
+            audio_keys: vault::known_keys(), summary: None, names, pages: false, question: None, recap: false, corrections }
     }
 
     pub fn cancel_transcribe(&mut self) {
@@ -2265,7 +2425,8 @@ impl App {
 
     /// Warn about sources that went silent or away.
     fn watch_sources(&mut self) {
-        let (Some(limit), true) = (self.settings.silence(), self.recording.is_some()) else {
+        let running = self.recording.as_ref().is_some_and(|recording| recording.paused.is_none());
+        let (Some(limit), true) = (self.settings.silence(), running) else {
             return self.window().set_warning("".into());
         };
         let present = self.graph.sources();
@@ -2468,6 +2629,10 @@ impl App {
     pub fn quit(&mut self) {
         self.stop_recording();
         self.save_now();
+        if self.settings.backup.is_some() {
+            self.start_backup(); // one last time, but don't wait forever for a slow drive
+            let _ = self.backup.take().map(|backup| backup.recv_timeout(Duration::from_secs(5)));
+        }
         self.player.pause();
         self.bot.link = None;
         self.job = None;
@@ -2536,6 +2701,7 @@ impl App {
                 self.reload(None);
             }
             Picked::Notes(folder) => self.use_notes(Some(folder)),
+            Picked::Backup(folder) => self.use_backup(Some(folder)),
             Picked::Export(path) if codec(&path).is_some() => self.export_to(&path),
             Picked::Export(path) => {
                 let mut name = path.into_os_string();
@@ -2857,6 +3023,15 @@ impl App {
                 self.reported.push(error);
             }
         }
+        if self.notes_due.is_some_and(|due| Instant::now() >= due) {
+            self.notes_due = None;
+            self.save_recording();
+        }
+        if self.recording.as_ref().is_some_and(|r| r.paused.is_some()) && Instant::now() >= self.remind_due {
+            self.remind_due = Instant::now() + REMIND;
+            notify("The recording is still paused", "Click “Resume” to go on recording.", true);
+        }
+        self.follow_backup();
         self.watch_sources();
         self.go_on();
         if Instant::now() >= self.info_due {
@@ -2961,6 +3136,9 @@ fn connect(window: &AppWindow, app: &Shared) {
     on!(on_remove_campaign, |app| app.remove_campaign());
     on!(on_number_edited, |app| app.show_default_title());
     on!(on_select_filter, |app, index| app.select_filter(index));
+    on!(on_toggle_pause, |app| app.toggle_pause());
+    on!(on_add_note, |app, text| app.add_note(&text));
+    on!(on_live_notes_edited, |app, text| app.live_notes_edited(&text));
     on!(on_mark, |app, text| app.mark(&text));
     on!(on_choose_folder, |app| app.choose_folder());
     on!(on_select_session, |app, index| app.select_session(index as usize));
@@ -3037,6 +3215,8 @@ fn connect(window: &AppWindow, app: &Shared) {
     on!(on_save_summary_key, |app| app.save_key(true));
     on!(on_notes_use_suggestion, |app| app.use_notes(Some(suggested_notes())));
     on!(on_notes_create_structure, |app| app.create_structure());
+    on!(on_choose_backup, |app| app.choose_backup());
+    on!(on_stop_backup, |app| app.use_backup(None));
     on!(on_notes_choose, |app| app.choose_notes());
     on!(on_notes_open, |app| app.open_note());
     on!(on_notes_stop, |app| app.use_notes(None));

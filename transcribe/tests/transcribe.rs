@@ -234,26 +234,29 @@ fn summaries_come_from_either_kind_of_service() {
     let prompt = Prompt { system: "Be brief".into(), user: "word ".repeat(1000) };
     let (url, seen) = answers(&[
         r#"{"content": [{"type": "thinking", "thinking": "hm"}, {"type": "text", "text": "They won."}], "stop_reason": "end_turn"}"#,
-        r#"{"content": [{"type": "text", "text": "They"}], "stop_reason": "max_tokens"}"#,
-        r#"{"choices": [{"message": {"content": "<think>hm</think>\nThey lost."}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 1010}}"#,
+        r#"{"content": [{"type": "text", "text": "They"}], "stop_reason": "max_tokens", "usage": {"input_tokens": 1200, "output_tokens": 32000}}"#,
+        r#"{"choices": [{"message": {"content": "<think>hm</think>\nThey lost."}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 1010, "completion_tokens": 7}}"#,
         r#"{"choices": [{"message": {"content": "They"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 300}}"#,
         r#"{"choices": [{"message": {"content": ""}, "finish_reason": "stop"}]}"#,
         r#"{"choices": [{"message": {"content": [{"type": "thinking", "thinking": [{"type": "text", "text": "hm"}]},
             {"type": "text", "text": "They fled."}]}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 1010}}"#,
     ]);
     let claude = format!("{url}/anthropic/v1");
-    assert_eq!(ask(&claude, "claude-x", Some("sk-a"), &prompt).unwrap(), "They won.");
+    assert_eq!(ask(&claude, "claude-x", Some("sk-a"), &prompt, &|_, _| {}).unwrap(), "They won.");
     let request = seen.recv().unwrap();
     assert!(request.starts_with("POST /anthropic/v1/messages ") && request.to_lowercase().contains("anthropic-version: "), "{request}");
     assert!(request.contains("Bearer sk-a") && request.contains(r#""system":"Be brief""#), "{request}");
-    assert!(ask(&claude, "claude-x", Some("sk-a"), &prompt).unwrap_err().contains("before its text was complete"));
+    let used = std::cell::Cell::new((0, 0));
+    assert!(ask(&claude, "claude-x", Some("sk-a"), &prompt, &|sent, received| used.set((sent, received))).unwrap_err().contains("before its text was complete"));
+    assert_eq!(used.get(), (1200, 32000)); // costs something all the same
     let other = format!("{url}/v1");
-    assert_eq!(ask(&other, "x", None, &prompt).unwrap(), "They lost.");
+    assert_eq!(ask(&other, "x", None, &prompt, &|sent, received| used.set((sent, received))).unwrap(), "They lost.");
+    assert_eq!(used.get(), (1010, 7));
     let request = seen.recv().and_then(|_| seen.recv()).unwrap();
     assert!(request.starts_with("POST /v1/chat/completions ") && !request.to_lowercase().contains("authorization"), "{request}");
-    assert!(ask(&other, "x", None, &prompt).unwrap_err().contains("only read a part"));
-    assert!(ask(&other, "x", None, &prompt).unwrap_err().contains("nothing"));
-    assert_eq!(ask(&other, "mistral-x", Some("k"), &prompt).unwrap(), "They fled.");
+    assert!(ask(&other, "x", None, &prompt, &|_, _| {}).unwrap_err().contains("only read a part"));
+    assert!(ask(&other, "x", None, &prompt, &|_, _| {}).unwrap_err().contains("nothing"));
+    assert_eq!(ask(&other, "mistral-x", Some("k"), &prompt, &|_, _| {}).unwrap(), "They fled.");
 }
 
 #[test]

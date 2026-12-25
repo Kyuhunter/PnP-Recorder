@@ -42,6 +42,8 @@ pub struct Settings {
     campaign_texts: BTreeMap<String, String>,
     /// The folder for notes, if they are wanted.
     pub notes: Option<PathBuf>,
+    /// The folder that gets a copy of all text, if wanted.
+    pub backup: Option<PathBuf>,
     #[serde(default)]
     pub encryption: Encryption,
     /// When to delete old audio.
@@ -65,9 +67,14 @@ pub fn home() -> PathBuf {
     std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default()
 }
 
-fn settings_path() -> PathBuf {
+/// Where settings are kept.
+pub fn folder() -> PathBuf {
     std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p| p.is_absolute())
-        .unwrap_or_else(|| home().join(".config")).join("pnp-recorder/settings.json")
+        .unwrap_or_else(|| home().join(".config")).join("pnp-recorder")
+}
+
+fn settings_path() -> PathBuf {
+    folder().join("settings.json")
 }
 
 impl Settings {

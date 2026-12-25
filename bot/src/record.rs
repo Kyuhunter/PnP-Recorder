@@ -26,7 +26,10 @@ struct Player {
 
 /// Everyone's tracks in one session folder.
 pub struct Players {
-    pub started: Instant,
+    started: Instant,
+    /// The length of the session so far, while it is paused.
+    paused: Option<f64>,
+    resumed: Option<Instant>,
     folder: PathBuf,
     encrypted: bool,
     players: BTreeMap<u64, Player>,
@@ -37,19 +40,39 @@ pub struct Players {
 
 impl Players {
     pub fn new(folder: &Path, started: Instant, encrypted: bool) -> Self {
-        Self { started, folder: folder.into(), encrypted, players: BTreeMap::new(), order: Vec::new(),
+        Self { started, paused: None, resumed: None, folder: folder.into(), encrypted, players: BTreeMap::new(), order: Vec::new(),
             broken: BTreeSet::new(), events: Vec::new() }
+    }
+
+    /// The length of the session so far, without pauses.
+    pub fn elapsed(&self) -> f64 {
+        self.paused.unwrap_or_else(|| self.started.elapsed().as_secs_f64())
+    }
+
+    /// Drop everything that is said until `resume`.
+    pub fn pause(&mut self, elapsed: f64) {
+        self.paused = Some(elapsed);
+        self.log("paused");
+    }
+
+    pub fn resume(&mut self, started: Instant) {
+        (self.started, self.paused, self.resumed) = (started, None, Some(Instant::now()));
+        self.players.values_mut().for_each(|player| player.speaker.interrupt());
+        self.log("resumed");
     }
 
     /// Note something for the report. Returns the line.
     pub fn log(&mut self, text: &str) -> &str {
-        self.events.push(format!("{}  {text}", format_time(self.started.elapsed().as_secs_f64())));
+        self.events.push(format!("{}  {text}", format_time(self.elapsed())));
         self.events.last().unwrap()
     }
 
     /// Add a packet. Returns the name and file of a track that this started.
     pub fn audio(&mut self, bot: &Bot, user: u64, packet: &Packet) -> Result<Option<(String, String)>, String> {
         if bot.people.get(&user).is_some_and(|p| p.bot) {
+            return Ok(None);
+        }
+        if self.paused.is_some() || self.resumed.is_some_and(|resumed| packet.at < resumed) {
             return Ok(None);
         }
         let Some(elapsed) = packet.at.checked_duration_since(self.started) else { return Ok(None) };

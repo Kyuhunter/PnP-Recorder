@@ -154,6 +154,14 @@ impl Speaker {
             silent: data.is_none_or(|data| *data == SILENCE) });
     }
 
+    /// Forget what came before, because packets were left out on purpose.
+    pub fn interrupt(&mut self) {
+        self.last = None;
+        if let Ok(decoder) = Decoder::new() {
+            self.decoder = decoder;
+        }
+    }
+
     fn conceal(&mut self, next: Option<&[u8]>, frames: usize) {
         self.concealed += 1;
         // Before the first packet there is nothing to continue.

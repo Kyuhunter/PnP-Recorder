@@ -9,6 +9,8 @@ export component CorrectDialog inherits Window {
     in-out property <string> to;
     in property <string> found;
     in-out property <bool> summary;
+    in-out property <bool> remember;
+    in property <string> campaign;
     callback edited;
     callback done(bool);
     title: "Correct the transcript";
@@ -24,6 +26,10 @@ export component CorrectDialog inherits Window {
         LineEdit { horizontal-stretch: 1; text <=> root.to; placeholder-text: "Correct, such as Strahd"; edited => { root.edited(); } }
     }
     CheckBox { text: "Also in the summary"; checked <=> root.summary; toggled => { root.edited(); } }
+    CheckBox {
+        text: root.campaign == "" ? "Also in future transcripts of sessions without a campaign" : "Also in future transcripts of “" + root.campaign + "”";
+        checked <=> root.remember;
+    }
     if root.found != "": Label { text: root.found; }
     HorizontalLayout {
         alignment: end;

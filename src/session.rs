@@ -288,7 +288,10 @@ pub fn extension(encrypted: bool) -> &'static str {
 /// A session in progress. Sources can be added while it runs.
 pub struct Recording {
     pub session: Session,
+    /// When it would have begun without any pauses.
     pub started: Instant,
+    /// Since when it is paused.
+    pub paused: Option<Instant>,
     /// Whether new tracks are encrypted. The key has to be ready.
     pub encrypted: bool,
 }
@@ -296,17 +299,29 @@ pub struct Recording {
 impl Recording {
     pub fn start(library: &Path, title: &str, campaign: Option<Campaign>) -> io::Result<Self> {
         let session = Session::create(library, title, campaign)?;
-        Ok(Self { session, started: Instant::now(), encrypted: false })
+        Ok(Self { session, started: Instant::now(), paused: None, encrypted: false })
     }
 
+    /// The length so far, without pauses.
     pub fn elapsed(&self) -> f64 {
-        self.started.elapsed().as_secs_f64()
+        (self.paused.unwrap_or_else(Instant::now) - self.started).as_secs_f64()
+    }
+
+    pub fn pause<'a>(&mut self, captures: impl Iterator<Item = &'a Capture>) {
+        captures.for_each(Capture::pause);
+        self.paused.get_or_insert_with(Instant::now);
+    }
+
+    pub fn resume<'a>(&mut self, captures: impl Iterator<Item = &'a Capture>) {
+        let Some(paused) = self.paused.take() else { return };
+        self.started += paused.elapsed();
+        captures.for_each(|capture| capture.resume(self.started));
     }
 
     pub fn add(&mut self, capture: &Capture) -> io::Result<()> {
         let track = self.session.add_track(&capture.source, extension(self.encrypted));
         let (audio, peaks) = (self.session.audio_path(&track), self.session.peaks_path(&track));
-        capture.start_writing(&audio, &peaks, self.started)?;
+        capture.start_writing(&audio, &peaks, self.started, self.paused.is_some())?;
         self.session.save()
     }
 

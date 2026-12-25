@@ -1,12 +1,16 @@
 //! Talks to speech models over the interface that OpenAI introduced. Many online
 //! services and whisper.cpp's server offer it too.
 
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::thread;
 use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::speech::Piece;
+use pnp_recorder::costs;
+use pnp_recorder::transcript::allowed_host;
+
+use crate::speech::{MODEL_RATE, Piece};
 
 pub struct Client {
     agent: ureq::Agent,
@@ -16,6 +20,10 @@ pub struct Client {
     key: Option<String>,
     names: Vec<String>,
     attempts: u32,
+    /// The least that is charged for a request, in seconds.
+    minimum: f64,
+    /// Milliseconds of audio that were transcribed.
+    heard: AtomicU64,
 }
 
 /// How much of the hints models take into account, in bytes. Whisper reads 224 tokens.
@@ -34,7 +42,8 @@ impl Client {
     pub fn new(url: &str, model: &str, language: &str, key: Option<String>) -> Self {
         let agent = agent(Duration::from_secs(900));
         Self { agent, url: format!("{url}/audio/transcriptions"), model: model.into(), language: language.into(),
-            key, names: Vec::new(), attempts: 6 }
+            key, names: Vec::new(), attempts: 6,
+            minimum: allowed_host(url).map_or(0.0, |host| costs::minimum(host, model)), heard: AtomicU64::new(0) }
     }
 
     /// Names that are likely to be heard, most important first.
@@ -46,6 +55,11 @@ impl Client {
                 length <= HINTS
             }).collect();
         self
+    }
+
+    /// How many seconds of audio were transcribed since the last call.
+    pub fn take_heard(&self) -> f64 {
+        self.heard.swap(0, Relaxed) as f64 / 1000.0
     }
 
     /// Whether the model says when something was said.
@@ -94,6 +108,8 @@ impl Client {
             headers.push(("Authorization", &bearer));
         }
         let answer = post(&self.agent, &self.url, &headers, &body, self.attempts)?;
+        let seconds = wav.len() as f64 / (2 * MODEL_RATE) as f64;
+        self.heard.fetch_add((seconds.max(self.minimum) * 1000.0) as u64, Relaxed);
         pieces(&answer).ok_or("The service answered with something unexpected.".into())
     }
 }

@@ -211,3 +211,86 @@ fn a_session_can_get_a_campaign_later() {
     assert_eq!(session.title, "Bot test – General");
     std::fs::remove_dir_all(folder).unwrap();
 }
+
+#[test]
+fn pauses_are_left_out_of_the_time() {
+    use std::{thread::sleep, time::Duration};
+    let library = std::env::temp_dir().join(format!("pnp-pause-{}", std::process::id()));
+    let mut recording = pnp_recorder::session::Recording::start(&library, "", None).unwrap();
+    sleep(Duration::from_millis(50));
+    recording.pause(std::iter::empty());
+    let length = recording.elapsed();
+    sleep(Duration::from_millis(200));
+    assert_eq!(recording.elapsed(), length);
+    recording.pause(std::iter::empty()); // changes nothing
+    recording.resume(std::iter::empty());
+    assert!((length..length + 0.1).contains(&recording.elapsed()));
+    recording.resume(std::iter::empty());
+    assert!(recording.elapsed() < length + 0.1);
+    fs::remove_dir_all(library).unwrap();
+}
+
+#[test]
+fn costs_follow_the_price_list() {
+    use pnp_recorder::costs::*;
+    let text = |host, model, sent, received| dollars(host, model, Usage { sent, received, seconds: 0.0 }).map(|d| (d * 1e4).round() / 1e4);
+    assert_eq!(text("api.anthropic.com", "claude-sonnet-5-6", 100_000, 2000), Some(0.22));
+    assert_eq!(text("api.anthropic.com", "claude-sonnet-5-6-20261001", 100_000, 2000), Some(0.22));
+    assert_eq!(text("api.anthropic.com", "claude-sonnet-5-7", 100_000, 2000), None);
+    assert_eq!(text("api.anthropic.com", "claude-haiku-5-5", 200_000, 1000), Some(0.1025));
+    assert_eq!(text("example.com", "claude-sonnet-5-6", 1, 1), None);
+    assert_eq!(text("api.openai.com", "gpt-6-sol-pro", 1, 1), None);
+    let hour = Usage { seconds: 3600.0, ..Usage::default() };
+    assert!((dollars("api.mistral.ai", "voxtral-small-transcribe-3-1", hour).unwrap() - 0.24).abs() < 1e-9);
+    assert_eq!((minimum("api.groq.com", "whisper-large-v3-turbo"), minimum("api.openai.com", "gpt-transcribe")), (10.0, 0.0));
+    assert_eq!(estimate_text("http://localhost:11434/v1", "x", 9000), "");
+    assert_eq!(estimate_text("https://api.mistral.ai/v1", "new", 9000), " The app doesn't know its price.");
+    assert_eq!(estimate_text("https://api.anthropic.com/v1", "claude-sonnet-5-6", 240_000), " Costs about $0.20.");
+
+    let entry = |time: &str, what: &str, dollars| Entry { time: time.into(), what: what.into(), host: String::new(),
+        model: String::new(), usage: Usage::default(), dollars };
+    assert_eq!(overview(&[], "2026-01-02"), "Nothing so far");
+    let entries = [entry("2025-11-30", "summaries", Some(1.0)), entry("2025-12-31", "recaps", Some(0.001)),
+        entry("2026-01-01", "summaries", Some(0.2)), entry("2026-01-02", "transcripts", Some(0.5)), entry("2026-01-02", "questions", None)];
+    assert_eq!(overview(&entries, "2026-01-02T10:00:00"), "This month: $0.70 (summaries $0.20, transcripts $0.50)\n\
+        Last month: less than $0.01\nIn total: $1.70 (recaps less than $0.01, summaries $1.20, transcripts $0.50)\n\
+        Not included: 1 request to models whose price the app doesn't know");
+}
+
+#[test]
+fn only_text_is_backed_up() {
+    use pnp_recorder::backup::run;
+    let root = std::env::temp_dir().join(format!("pnp-backup-{}", std::process::id()));
+    let (library, copy) = (root.join("library"), root.join("copy"));
+    let session = Session::create(&library, "One", None).unwrap();
+    for file in ["transcript.txt", "summary.md", "01-mic.flac", "01-mic.pnpa", "01-mic.peaks", "transcript.partial"] {
+        fs::write(session.folder.join(file), "first").unwrap();
+    }
+    fs::create_dir(library.join("no session")).unwrap();
+    fs::write(library.join("no session/a.txt"), "").unwrap();
+    assert!(run(&library, &copy).unwrap_err().contains("not available") && !copy.exists());
+    assert!(run(&library, &library.join("x")).is_err() && run(&library, &root).is_err());
+    fs::create_dir(&copy).unwrap();
+    assert_eq!(run(&library, &copy), Ok(3));
+    assert_eq!(run(&library, &copy), Ok(0));
+    fs::write(session.folder.join("summary.md"), "later").unwrap(); // as long as before
+    fs::remove_file(session.folder.join("transcript.txt")).unwrap();
+    assert_eq!(run(&library, &copy), Ok(1));
+    let copy = copy.join(session.folder.file_name().unwrap());
+    assert_eq!(fs::read_to_string(copy.join("summary.md")).unwrap(), "later");
+    assert_eq!(fs::read_dir(&copy).unwrap().count(), 3, "what is gone stays in the backup");
+    assert_eq!(Session::load(&copy).unwrap().title, "One");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn corrections_are_remembered() {
+    let mut about = pnp_recorder::summary::About { corrections: "Strad = Strahd\nnonsense\nBarova -> Barovia\n= x".into(), ..Default::default() };
+    let pairs = |list: &[(&str, &str)]| list.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect::<Vec<_>>();
+    assert_eq!(about.corrections(), pairs(&[("Strad", "Strahd"), ("Barova", "Barovia")]));
+    about.remember("Irena", "Ireena");
+    about.remember("Strad", "Stradivari"); // another opinion
+    about.remember("Barovia", "Barova"); // the other way round
+    assert_eq!(about.corrections(), pairs(&[("Irena", "Ireena"), ("Strad", "Stradivari"), ("Barovia", "Barova")]));
+    assert!(about.corrections.contains("nonsense") && about.text().is_empty());
+}

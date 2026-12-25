@@ -180,6 +180,13 @@ agree. You can rename the page and add lines of your own.
 To keep secrets from the service, give a page the property `private: true`, or put text between `%%`.
 This doesn't apply to pages that you include with `[[Page]]` yourself.
 
+## While you play
+
+- **Pause** leaves a break out of all tracks, including the players' tracks from the bot. The place is marked
+  with "Break". A reminder appears every 15 minutes until you go on.
+- **Notes:** type into the field at the bottom and press Enter. The line is added to the session's notes with
+  the time, and helps the summary later. **Add marker** marks the moment in the recording instead.
+
 ## Previously on…
 
 **Previously on…** on the Record tab writes a short recap to read aloud before you start. It is made from the campaign's
@@ -194,6 +201,23 @@ chosen for summaries, together with what you entered about the campaign. Below e
 much it looked at. Private pages and text between `%%` are left out here too.
 
 Answers can be wrong or incomplete, so check what matters. Conversations are not saved.
+
+## Corrections
+
+**Correct…** and **Replace…** in a transcript fix misheard names. Replaced words are remembered for the campaign and
+corrected in its future transcripts too, unless you untick that. The list is under **Edit…** next to the campaign.
+
+## Costs
+
+Before something is sent to an online service, the app shows roughly what it will cost. The settings show what was
+spent this month, last month and in total. This is calculated from what the services report and the list prices in
+`src/costs.rs`, so the actual bills may differ.
+
+## Backup
+
+Under **Text backup** in the settings, choose a second folder. Transcripts, summaries, notes and markers of all
+sessions are copied there within about a minute after they change, but no audio. Nothing is ever deleted from the
+backup, even if you delete a session. To restore a session, copy its folder back.
 
 ## Encryption
 
@@ -227,7 +251,7 @@ Each session is a folder in `~/Music/PnP Sessions`, or wherever you choose:
 | `transcript.txt`, `transcript.json` | the transcript, for you and for the app |
 
 Audio is written as it arrives, so a crash loses at most about the last second.
-Settings are in `~/.config/pnp-recorder/settings.json`.
+Settings are in `~/.config/pnp-recorder/settings.json`, and the costs next to it in `costs.jsonl`.
 
 ## Development
 

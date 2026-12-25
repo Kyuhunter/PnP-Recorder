@@ -51,6 +51,8 @@ pub struct About {
     pub system: String,
     pub setting: String,
     pub characters: String,
+    /// What transcripts get wrong, as lines like "Strad → Strahd". No model gets this.
+    pub corrections: String,
 }
 
 /// Words that begin sentences and lists, but no names.
@@ -58,7 +60,25 @@ const NO_NAMES: [&str; 34] = ["the", "a", "an", "and", "he", "she", "they", "his
     "character", "characters", "der", "die", "das", "ein", "eine", "und", "er", "sie", "ist", "sein", "seine", "ihr", "ihre",
     "unser", "unsere", "wir", "spieler", "charaktere"];
 
+fn correction(line: &str) -> Option<(String, String)> {
+    let (from, to) = ["→", "->", "="].iter().find_map(|arrow| line.split_once(arrow))?;
+    let (from, to) = (from.trim(), to.trim());
+    (!from.is_empty() && !to.is_empty() && from != to).then(|| (from.into(), to.into()))
+}
+
 impl About {
+    pub fn corrections(&self) -> Vec<(String, String)> {
+        self.corrections.lines().filter_map(correction).collect()
+    }
+
+    /// Correct this in future transcripts too.
+    pub fn remember(&mut self, from: &str, to: &str) {
+        let outdated = |line: &&str| correction(line).is_some_and(|(old, new)| old == from || (old == to && new == from));
+        let mut lines: Vec<String> = self.corrections.lines().filter(|line| !outdated(line)).map(Into::into).collect();
+        lines.push(format!("{from} → {to}"));
+        self.corrections = lines.join("\n");
+    }
+
     /// What looks like a name under "Who plays whom", such as "Thorin Eisenfaust".
     pub fn names(&self) -> Vec<String> {
         let mut names: Vec<String> = Vec::new();

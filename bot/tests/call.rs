@@ -791,7 +791,20 @@ fn it_works_for_the_recorder() {
             events.send(("VOICE_STATE_UPDATE", voice_state(BEN, "Ben", None))).unwrap();
         }
         call.pause(0.3);
-        let duration = elapsed + begin.elapsed().as_secs_f64();
+        let (mut left_out, mut again) = (0.0, None);
+        if round == 0 {
+            let (paused, length) = (Instant::now(), elapsed + begin.elapsed().as_secs_f64());
+            recorder.orders.send(Order::Pause { elapsed: length }).unwrap();
+            call.pause(0.1);
+            call.talk(&[ANA, BEN], 0.8);
+            recorder.orders.send(Order::Resume { started: clock() - length }).unwrap();
+            left_out = paused.elapsed().as_secs_f64();
+            call.pause(0.3);
+            again = Some(elapsed + begin.elapsed().as_secs_f64() - left_out);
+            call.talk(&[ANA, BEN], 0.4);
+            call.pause(0.2);
+        }
+        let duration = elapsed + begin.elapsed().as_secs_f64() - left_out;
         recorder.orders.send(Order::Stop { duration }).unwrap();
         recorder.wait(|r| matches!(r, Report::Finished { .. }));
         assert_eq!(recorder.seen.last(), Some(&Report::Finished { errors: Vec::new() }));
@@ -814,11 +827,15 @@ fn it_works_for_the_recorder() {
             let samples = decode(&path);
             assert!((samples.len() as f64 / 48000.0 - duration).abs() < 0.06);
             let found = bursts(&samples);
-            assert!(found.len() == 1 && (found[0].0 - when).abs() < 0.06, "{file}: {found:?}, not at {when}");
+            let expected: Vec<_> = [Some(when), again].into_iter().flatten().collect();
+            assert!(found.len() == expected.len() && found.iter().zip(&expected).all(|(f, when)| (f.0 - when).abs() < 0.06),
+                "{file}: {found:?}, not at {expected:?}");
             assert!(share(&samples, frequency) > 0.8);
             let peaks = std::fs::metadata(session.join(file).with_extension("peaks")).unwrap().len() / 2;
             assert!((peaks as f64 / 20.0 - duration).abs() < 0.06);
         }
+        let report: Value = serde_json::from_slice(&std::fs::read(session.join("report.json")).unwrap()).unwrap();
+        assert!(report["speakers"].as_array().unwrap().iter().all(|s| s["lostPercent"] == 0.0), "{report}"); // left out, not lost
         let Call { listener, signer, friends, transition, .. } = call;
         server = Some((listener, signer, friends, transition));
     }

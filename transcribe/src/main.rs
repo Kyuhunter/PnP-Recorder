@@ -1,15 +1,17 @@
 //! Started by the recorder. Takes a request on its input and reports progress.
 
+use std::cell::Cell;
 use std::io::Write;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use pnp_recorder::{ask, pages};
+use pnp_recorder::costs::{self, Usage};
 use pnp_recorder::service_key;
 use pnp_recorder::settings::Settings;
 use pnp_recorder::vault::{self, Key};
-use pnp_recorder::transcript::{Engine, Report, Request, allowed_host};
-use pnp_recorder::summary;
+use pnp_recorder::transcript::{Engine, Report, Request, Transcript, allowed_host};
+use pnp_recorder::summary::{self, Prompt};
 use pnp_transcribe::client::Client;
 use pnp_transcribe::{chat, local, models, run};
 
@@ -37,6 +39,17 @@ fn transcribe() -> Result<(), String> {
     vault::prefer(Settings::load().encryption.store);
     request.audio_keys.iter().filter_map(|key| Key::from_recovery(key)).for_each(|key| vault::remember(&key));
     let language = request.language.trim();
+    let run = |client: &Client, progress: &dyn Fn(f32)| {
+        run(&request.session, client, &request.engine, language, progress)?;
+        if request.corrections.is_empty() {
+            return Ok(());
+        }
+        let Some(mut transcript) = Transcript::load(&request.session) else { return Ok(()) };
+        for (from, to) in &request.corrections {
+            transcript.replace(from, to);
+        }
+        transcript.save(&request.session).map_err(|e| format!("Can't save the transcript: {e}"))
+    };
     match &request.engine {
         Engine::Local { model } => {
             let file = local::model_file(model, &progress("Downloading the model"))?;
@@ -44,7 +57,7 @@ fn transcribe() -> Result<(), String> {
             let server = local::Server::start(&file)?;
             let client = Client::new(&server.url, model, if language.is_empty() { "auto" } else { language }, None)
                 .expect(&request.names);
-            run(&request.session, &client, &request.engine, language, &progress("Transcribing"))
+            run(&client, &progress("Transcribing"))
         }
         Engine::Online { url, model } => {
             let host = allowed_host(url).ok_or("The address must start with https://.")?;
@@ -55,30 +68,45 @@ fn transcribe() -> Result<(), String> {
             if key.is_none() && url.starts_with("https") {
                 return Err(format!("There is no API key for {host} yet. Please enter one in the settings."));
             }
+            let log_costs = |what: &str, usage: Usage| {
+                let _ = costs::log(what, url, model, usage); // not worth failing for
+            };
+            let ask_model = |what: &str, prompt: &Prompt| chat::ask(url, model, key.as_deref(), prompt,
+                &|sent, received| log_costs(what, Usage { sent, received, seconds: 0.0 }));
             if let Some(question) = &request.question {
                 report(&Report::Progress { text: "Searching".into(), done: -1.0 });
                 let (prompt, found) = ask::prompt(question)?;
                 report(&Report::Progress { text: "Waiting for an answer".into(), done: -1.0 });
-                let text = ask::clean(&chat::ask(url, model, key.as_deref(), &prompt)?);
+                let text = ask::clean(&ask_model("questions", &prompt)?);
                 report(&Report::Answer { text, found });
                 return Ok(());
             }
             if let Some(prompt) = request.summary.as_ref().filter(|_| request.recap) {
-                let text = ask::clean(&chat::ask(url, model, key.as_deref(), prompt)?);
+                let text = ask::clean(&ask_model("recaps", prompt)?);
                 report(&Report::Answer { text, found: String::new() });
                 return Ok(());
             }
             if let Some(prompt) = &request.summary {
                 report(&Report::Progress { text: if request.pages { "Looking for news about your pages" } else { "Summarising" }.into(), done: -1.0 });
-                let text = chat::ask(url, model, key.as_deref(), prompt)?;
+                let text = ask_model(if request.pages { "page updates" } else { "summaries" }, prompt)?;
                 if request.pages {
                     let suggestions = pages::parse(&text, &request.names)?;
                     return pages::save(&request.session, &suggestions).map_err(|e| format!("Can't save the suggestions: {e}"));
                 }
                 return summary::save(&request.session, &text).map_err(|e| format!("Can't save the summary: {e}"));
             }
-            let client = Client::new(url, model, language, key).expect(&request.names);
-            run(&request.session, &client, &request.engine, language, &progress("Transcribing"))
+            let client = Client::new(url, model, language, key.clone()).expect(&request.names);
+            // The app may stop this program at any time, so note costs along the way.
+            let (show, heard) = (progress("Transcribing"), Cell::new(0.0));
+            let note = |least: f64| {
+                heard.set(heard.get() + client.take_heard());
+                if heard.get() > least {
+                    log_costs("transcripts", Usage { seconds: heard.take(), ..Usage::default() });
+                }
+            };
+            let result = run(&client, &|done| { note(60.0); show(done) });
+            note(0.0);
+            result
         }
     }
 }

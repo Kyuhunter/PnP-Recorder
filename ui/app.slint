@@ -284,6 +284,20 @@ export component AppWindow inherits Window {
     in-out property <string> marker-text;
     callback toggle-source(int, bool);
     callback toggle-recording;
+    in property <bool> paused;
+    in-out property <string> live-notes;
+    in property <string> backup-folder;
+    in property <string> backup-status;
+    in property <string> costs;
+    in property <string> costs-checked;
+    in-out property <string> campaign-corrections;
+    in-out property <bool> correct-remember;
+    in property <string> correct-campaign;
+    callback toggle-pause;
+    callback add-note(string);
+    callback live-notes-edited(string);
+    callback choose-backup;
+    callback stop-backup;
     callback mark(string);
     callback choose-folder;
     in property <bool> encryption-on;
@@ -418,7 +432,7 @@ export component AppWindow inherits Window {
         VerticalLayout {
             HorizontalLayout {
                 Tab {
-                    text: root.recording ? "● Recording" : "Record";
+                    text: root.paused ? "Paused" : root.recording ? "● Recording" : "Record";
                     current: root.tab == 0;
                     clicked => { root.tab = 0; keys.focus(); }
                 }
@@ -615,6 +629,13 @@ export component AppWindow inherits Window {
                         }
                     }
                 }
+                if root.recording: TextEdit {
+                    height: 96px;
+                    text <=> root.live-notes;
+                    wrap: word-wrap;
+                    placeholder-text: "Your notes for this session";
+                    edited(text) => { root.live-notes-edited(text); }
+                }
                 HorizontalLayout {
                     spacing: 20px;
                     alignment: start;
@@ -626,10 +647,24 @@ export component AppWindow inherits Window {
                         enabled: root.recording || root.can-record;
                         clicked => { keys.focus(); root.toggle-recording(); }
                     }
+                    if root.recording: Button {
+                        width: 110px;
+                        height: 48px;
+                        text: root.paused ? "Resume" : "Pause";
+                        primary: root.paused;
+                        clicked => { keys.focus(); root.toggle-pause(); }
+                    }
                     Text {
                         text: root.clock;
                         color: Palette.foreground;
+                        opacity: root.paused ? 0.5 : 1;
                         font-size: 34px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                    if root.paused: Text {
+                        text: "Paused. Nothing is being recorded.";
+                        color: Palette.foreground;
                         font-weight: 700;
                         vertical-alignment: center;
                     }
@@ -637,10 +672,15 @@ export component AppWindow inherits Window {
                 HorizontalLayout {
                     spacing: 8px;
                     LineEdit {
-                        placeholder-text: "What just happened? (optional)";
+                        placeholder-text: "What just happened?";
                         enabled: root.recording;
                         text <=> root.marker-text;
-                        accepted(text) => { root.mark(text); }
+                        accepted(text) => { root.add-note(text); }
+                    }
+                    Button {
+                        text: "Add note (Enter)";
+                        enabled: root.recording && root.marker-text != "";
+                        clicked => { root.add-note(root.marker-text); }
                     }
                     Button {
                         text: "Add marker (Ctrl+M)";
@@ -690,6 +730,12 @@ export component AppWindow inherits Window {
                 after-changed => { root.after-changed(); }
                 bot: root.bot-status != "" ? root.bot-status : "Token, servers and invitation";
                 notes-folder: root.notes-folder;
+                backup-folder: root.backup-folder;
+                backup-status: root.backup-status;
+                choose-backup => { root.choose-backup(); }
+                stop-backup => { root.stop-backup(); }
+                costs: root.costs;
+                costs-checked: root.costs-checked;
                 notes-suggestion: root.notes-suggestion;
                 online <=> root.transcribe-online;
                 local-models: root.local-models;
@@ -1116,6 +1162,7 @@ export component AppWindow inherits Window {
         system <=> root.campaign-system;
         setting <=> root.campaign-setting;
         characters <=> root.campaign-characters;
+        corrections <=> root.campaign-corrections;
         has-notes: root.notes-folder != "";
         done(confirmed) => { root.campaign-closed(confirmed); keys.focus(); }
     }
@@ -1148,6 +1195,8 @@ export component AppWindow inherits Window {
         to <=> root.correct-to;
         found: root.correct-found;
         summary <=> root.correct-summary;
+        remember <=> root.correct-remember;
+        campaign: root.correct-campaign;
         edited => { root.correct-edited(); }
         done(confirmed) => { root.correct-closed(confirmed); keys.focus(); }
     }

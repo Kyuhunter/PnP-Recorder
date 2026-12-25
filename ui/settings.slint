@@ -137,6 +137,12 @@ export component SettingsPage inherits ScrollView {
     in-out property <bool> after-pages;
     callback after-changed;
     in property <string> notes-folder;
+    in property <string> backup-folder;
+    in property <string> backup-status;
+    in property <string> costs;
+    in property <string> costs-checked;
+    callback choose-backup;
+    callback stop-backup;
     in property <string> notes-suggestion;
     in-out property <bool> online;
     in property <[string]> local-models;
@@ -215,6 +221,17 @@ export component SettingsPage inherits ScrollView {
                     }
                 }
                 Hint { text: "Shows a warning while recording if nothing is heard from a source, or if a device is unplugged."; }
+
+                Setting {
+                    name: "Text backup";
+                    Value { text: root.backup-folder == "" ? "off" : root.backup-folder; }
+                    if root.backup-folder != "": Button { text: "Turn off"; clicked => { root.stop-backup(); } }
+                    Button { text: "Choose…"; clicked => { root.choose-backup(); } }
+                }
+                Hint {
+                    text: (root.backup-status == "" ? "" : root.backup-status + " ")
+                        + "Copies transcripts, summaries, notes and markers to a second folder, but no audio. The copies can be read by anyone who can open that folder.";
+                }
 
                 Heading { text: "After a recording"; }
                 CheckBox {
@@ -332,6 +349,12 @@ export component SettingsPage inherits ScrollView {
                 TextEdit { height: 170px; text <=> root.system-prompt; wrap: word-wrap; edited(text) => { root.prompt-edited(text); } }
                 Hint {
                     text: "Tells the model how to write summaries, for all campaigns. What the summary should contain is asked for each time, and remembered. API keys are kept in your password store.";
+                }
+
+                Heading { text: "Costs"; }
+                Text { text: root.costs; color: Palette.foreground; wrap: word-wrap; }
+                Hint {
+                    text: "Calculated from what was used and the list prices of " + root.costs-checked + ", without tax. What the services charge you may differ.";
                 }
             }
             Rectangle { horizontal-stretch: 0; }
