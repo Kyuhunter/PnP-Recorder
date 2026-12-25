@@ -143,6 +143,8 @@ pub struct App {
     /// exchange and what was looked at. Not saved.
     asked_campaign: Option<String>,
     asked: BTreeMap<String, Vec<(Exchange, String)>>,
+    /// The line of the transcript that is being corrected.
+    correcting: Option<usize>,
     /// The question that is being answered.
     asking: Option<(String, Job)>,
     /// The last problem with writing notes, to report it only once.
@@ -200,6 +202,7 @@ impl App {
             asked_campaign: None,
             asked: BTreeMap::new(),
             asking: None,
+            correcting: None,
             notes_error: String::new(),
             keys: channel(),
             listed: [None, None],
@@ -765,6 +768,7 @@ impl App {
     fn ask_about(&self, campaign: &str) {
         let (about, window) = (self.settings.campaign_about.get(campaign).cloned().unwrap_or_default(), self.window());
         window.set_campaign_name(campaign.into());
+        window.set_campaign_new_name(campaign.into());
         window.set_campaign_system(about.system.into());
         window.set_campaign_setting(about.setting.into());
         window.set_campaign_characters(about.characters.into());
@@ -773,6 +777,16 @@ impl App {
 
     pub fn campaign_closed(&mut self, confirmed: bool) {
         let window = self.window();
+        if confirmed {
+            let (old, new) = (window.get_campaign_name().to_string(), window.get_campaign_new_name());
+            let new = new.split_whitespace().collect::<Vec<_>>().join(" ");
+            if !old.is_empty() && !new.is_empty() && new != old {
+                if let Err(error) = self.rename_campaign(&old, &new) {
+                    return self.message("Can't rename this campaign", &error); // the dialog stays open
+                }
+                window.set_campaign_name(new.into());
+            }
+        }
         window.set_campaign_asking(false);
         if confirmed {
             let about = summary::About { system: window.get_campaign_system().trim().into(),
@@ -781,6 +795,126 @@ impl App {
             self.save_settings();
             self.show_about();
         }
+    }
+
+    fn rename_campaign(&mut self, old: &str, new: &str) -> Result<(), String> {
+        if self.recording.is_some() {
+            return Err("Please stop the recording first.".into());
+        }
+        if self.campaigns.keys().any(|name| name != old && name.to_lowercase() == new.to_lowercase()) {
+            return Err(format!("There already is a campaign called “{new}”. You can move sessions there on the Review tab."));
+        }
+        self.save_now();
+        if let Some(root) = &self.settings.notes {
+            notebook::rename_campaign(root, old, new).map_err(|e| format!("Your notes could not follow: {e}"))?;
+        }
+        let mut failed = None;
+        for mut session in Session::list(&self.library) {
+            if let Some(campaign) = session.campaign.clone().filter(|c| c.name == old) {
+                session.move_to(Some(Campaign { name: new.into(), ..campaign }));
+                failed = session.save().err().or(failed);
+            }
+        }
+        let settings = &mut self.settings;
+        settings.campaigns.retain(|name| name != old);
+        settings.campaigns.push(new.into());
+        if let Some(channel) = settings.campaign_channels.remove(old) {
+            settings.campaign_channels.insert(new.into(), channel);
+        }
+        if let Some(about) = settings.campaign_about.remove(old) {
+            settings.campaign_about.insert(new.into(), about);
+        }
+        if let Some(asked) = self.asked.remove(old) {
+            self.asked.insert(new.into(), asked);
+        }
+        for name in [&mut settings.campaign, &mut self.filter, &mut self.asked_campaign] {
+            if name.as_deref() == Some(old) {
+                *name = Some(new.into());
+            }
+        }
+        self.save_settings();
+        self.reload(None);
+        if let Some(error) = failed {
+            self.message("Not every session could be changed", &error.to_string());
+        }
+        Ok(())
+    }
+
+    /// Ask where the session that is shown belongs.
+    pub fn open_move(&mut self) {
+        self.save_now();
+        let Some(session) = self.current.and_then(|i| self.sessions.get(i)) else { return };
+        if self.job.as_ref().is_some_and(|job| job.session == session.folder) {
+            return self.message("Already busy", "Please wait for this session's transcript or summary, or cancel it first.");
+        }
+        let name = Self::campaign_name(session);
+        self.window().set_move_campaign(self.campaigns.keys().position(|c| c == name).map_or(0, |i| i as i32 + 1));
+        self.move_selected();
+        self.window().set_move_asking(true);
+    }
+
+    /// Suggest a number for the chosen campaign.
+    pub fn move_selected(&mut self) {
+        let window = self.window();
+        let current = self.current.and_then(|i| self.sessions.get(i)).and_then(|s| s.campaign.as_ref());
+        if let Some(name) = self.campaign_at(window.get_move_campaign()) {
+            let number = current.filter(|c| c.name == name).map_or(self.campaigns[&name] + 1, |c| c.number);
+            window.set_move_number(number as i32);
+        }
+        self.move_edited();
+    }
+
+    fn move_target(&self) -> Option<Campaign> {
+        let window = self.window();
+        self.campaign_at(window.get_move_campaign()).map(|name| Campaign { name, number: window.get_move_number().max(1) as u32 })
+    }
+
+    pub fn move_edited(&mut self) {
+        let Some(session) = self.current.and_then(|i| self.sessions.get(i)) else { return };
+        let target = self.move_target();
+        let mut effect = if target.is_some() {
+            "The names, transcript and summary stay. If you use notes, this session's note moves too.".to_owned()
+        } else {
+            "Without a campaign, the session gets no note and can't be searched on the Ask tab. A note that exists stays where it is.".to_owned()
+        };
+        // Being in a campaign can make audio due that wasn't before.
+        let now: Vec<_> = self.due(self.settings.cleanup).into_iter().map(|s| s.folder).collect();
+        let mut sessions = Session::list(&self.library);
+        sessions.iter_mut().filter(|s| s.folder == session.folder).for_each(|s| s.campaign.clone_from(&target));
+        let recording = self.recording.as_ref().map(|r| &r.session.folder);
+        let due: Vec<_> = self.settings.cleanup.due(sessions).into_iter()
+            .filter(|s| !now.contains(&s.folder) && Some(&s.folder) != recording).map(|s| format!("“{}”", s.title)).collect();
+        if !due.is_empty() {
+            effect += &format!("\n\nCareful: automatic deletion ({}) will then delete the audio of {} soon. To prevent that, cancel \
+                and tick “Keep audio” there first.", self.settings.cleanup.summary(), due.join(", "));
+        }
+        self.window().set_move_effect(effect.into());
+    }
+
+    pub fn move_closed(&mut self, confirmed: bool) {
+        self.window().set_move_asking(false);
+        let target = self.move_target();
+        let Some(old) = self.current.and_then(|i| self.sessions.get(i)).filter(|s| confirmed && s.campaign != target).cloned()
+            else { return };
+        let mut session = old.clone();
+        session.move_to(target.clone());
+        if let Some(root) = &self.settings.notes && let Err(error) = notebook::move_session(root, &old, &session) {
+            return self.message("Can't move this session's note", &error.to_string());
+        }
+        if let Err(error) = session.save() {
+            return self.message("Can't move this session", &error.to_string());
+        }
+        // A campaign doesn't disappear with its last session.
+        let name = Self::campaign_name(&old);
+        if !name.is_empty() && !self.settings.campaigns.iter().any(|c| c == name) {
+            self.settings.campaigns.push(name.into());
+            self.save_settings();
+        }
+        if self.filter.is_some() {
+            self.filter = target.map(|campaign| campaign.name);
+        }
+        self.reload(Some(&session.folder));
+        self.update_note(&session.folder, if session.noted { NoteMode::Update } else { NoteMode::Create });
     }
 
     /// Show in the summary dialog what is known about the campaign.
@@ -1535,6 +1669,65 @@ impl App {
         }
     }
 
+    /// Ask how to correct a line of the transcript, or only words if `index` is below 0.
+    pub fn open_correct(&mut self, index: i32) {
+        let window = self.window();
+        if self.job.as_ref().is_some_and(|job| self.current_folder().as_ref() == Some(&job.session)) {
+            return self.message("Already busy", "Please wait for this session's transcript or summary, or cancel it first.");
+        }
+        let line = usize::try_from(index).ok().and_then(|i| self.line_model.row_data(i));
+        self.correcting = line.as_ref().map(|_| index as usize);
+        window.set_correct_line(line.as_ref().map_or(String::new(), |l| format!("{} {}", l.time, l.speaker)).into());
+        window.set_correct_text(line.map_or_else(Default::default, |l| l.text));
+        window.set_correct_from("".into());
+        window.set_correct_to("".into());
+        window.set_correct_found("".into());
+        window.set_correct_summary(true);
+        window.set_correct_asking(true);
+    }
+
+    pub fn correct_edited(&mut self) {
+        let window = self.window();
+        let from = window.get_correct_from().trim().to_owned();
+        let count = |text: &str| transcript::replace_word(text, &from, "").1;
+        let times = |n: usize| if n == 1 { "once".into() } else { format!("{n} times") };
+        let lines: usize = self.line_model.iter().map(|line| count(&line.text)).sum();
+        let mut found = format!("Found {} in the transcript", times(lines));
+        if window.get_correct_summary() {
+            found += &format!(" and {} in the summary", times(count(&window.get_summary())));
+        }
+        window.set_correct_found(if from.is_empty() { String::new() } else { found + ". Upper and lower case matter." }.into());
+    }
+
+    pub fn correct_closed(&mut self, confirmed: bool) {
+        let window = self.window();
+        window.set_correct_asking(false);
+        let line = self.correcting.take();
+        self.save_now();
+        let Some(session) = self.current.and_then(|i| self.sessions.get(i)).filter(|_| confirmed) else { return };
+        let folder = session.folder.clone();
+        let Ok(Some(mut transcript)) = Transcript::load_for(session) else { return };
+        if let Some(line) = line.filter(|i| *i < transcript.lines.len()) {
+            let text = window.get_correct_text().split_whitespace().collect::<Vec<_>>().join(" ");
+            if text.is_empty() { drop(transcript.lines.remove(line)) } else { transcript.lines[line].text = text }
+        }
+        let (from, to) = (window.get_correct_from().trim().to_owned(), window.get_correct_to().trim().to_owned());
+        let mut result = Ok(());
+        if !from.is_empty() && !to.is_empty() {
+            transcript.replace(&from, &to);
+            let (text, count) = transcript::replace_word(&summary::load(&folder), &from, &to);
+            if count > 0 && window.get_correct_summary() {
+                result = summary::save(&folder, &text);
+                window.set_summary(text.into());
+            }
+        }
+        if let Err(error) = transcript.save(&folder).and(result) {
+            self.message("Can't save the correction", &error.to_string());
+        }
+        self.show_transcript();
+        self.update_note(&folder, NoteMode::Update);
+    }
+
     pub fn open_transcribe(&mut self) {
         if self.current.is_none() {
             return;
@@ -1569,6 +1762,10 @@ impl App {
         let choices = &self.settings.transcribe;
         let Some(session) = self.current.and_then(|i| self.sessions.get(i)) else { return };
         let mut names: Vec<String> = session.people().into_iter().map(Into::into).collect();
+        if let Some(about) = self.settings.campaign_about.get(Self::campaign_name(session)) {
+            let known: Vec<_> = about.names().into_iter().filter(|name| !names.contains(name)).collect();
+            names.extend(known);
+        }
         if let (Some(root), Some(campaign)) = (&self.settings.notes, &session.campaign) {
             names.extend(notebook::names(root, &campaign.name));
         }
@@ -1648,7 +1845,7 @@ impl App {
     /// Whether one of the bigger dialogs is open.
     fn is_asking(&self) -> bool {
         let window = self.window();
-        window.get_summary_asking() || window.get_transcribe_asking() || window.get_campaign_asking()
+        window.get_summary_asking() || window.get_transcribe_asking() || window.get_correct_asking() || window.get_move_asking() || window.get_campaign_asking()
             || window.get_bot_asking() || window.get_cleanup_asking() || window.get_encryption_asking()
     }
 
@@ -2467,6 +2664,13 @@ fn connect(window: &AppWindow, app: &Shared) {
     on!(on_ask_question, |app| app.ask_question());
     on!(on_cancel_question, |app| app.cancel_question());
     on!(on_clear_asked, |app| app.clear_asked());
+    on!(on_open_move, |app| app.open_move());
+    on!(on_move_selected, |app| app.move_selected());
+    on!(on_move_edited, |app| app.move_edited());
+    on!(on_move_closed, |app, confirmed| app.move_closed(confirmed));
+    on!(on_open_correct, |app, index| app.open_correct(index));
+    on!(on_correct_edited, |app| app.correct_edited());
+    on!(on_correct_closed, |app, confirmed| app.correct_closed(confirmed));
     on!(on_open_pages, |app| app.open_pages());
     on!(on_ask_for_pages, |app| app.ask_for_pages());
     on!(on_page_toggled, |app, index, on| app.page_toggled(index as usize, on));

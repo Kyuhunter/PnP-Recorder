@@ -243,6 +243,23 @@ fn a_bad_network_leaves_no_holes_or_pops() {
     assert!(step < 0.06, "click of {step}");
 }
 
+#[test]
+fn a_pause_after_unreadable_audio_is_kept() {
+    let folder = Folder::new("unreadable");
+    let mut line = Line::new(&folder);
+    // The sender's clock stands still in the pause, and the end of speech couldn't be read.
+    for i in 0..42 {
+        let audio = line.tone.packet();
+        let data = if i == 20 || i == 21 { Err("bad".into()) } else { Ok(audio) };
+        line.send(data, 1.0 + f64::from(i) * 0.02, if i > 21 { 0.4 } else { 0.0 });
+    }
+    line.stop_talking(2.24);
+    assert_eq!(line.speaker.finish(3.0), "");
+    let bursts = bursts(&decode(&line.path));
+    assert_eq!(bursts.len(), 2, "{bursts:?}");
+    assert!((bursts[1].0 - 1.84).abs() < 0.05, "{bursts:?}");
+}
+
 type Server = WebSocket<TcpStream>;
 
 fn accept(listener: &TcpListener) -> Server {

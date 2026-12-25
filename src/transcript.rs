@@ -58,6 +58,15 @@ impl Transcript {
         Ok(Some(transcript))
     }
 
+    /// Replace a word everywhere, and return how often it was there.
+    pub fn replace(&mut self, from: &str, to: &str) -> usize {
+        self.lines.iter_mut().map(|line| {
+            let (text, count) = replace_word(&line.text, from, to);
+            line.text = text;
+            count
+        }).sum()
+    }
+
     /// Save for the app, and as text for people.
     pub fn save(&self, folder: &Path) -> std::io::Result<()> {
         let temporary = folder.join("transcript.tmp");
@@ -68,6 +77,25 @@ impl Transcript {
         fs::write(&temporary, serde_json::to_vec_pretty(self)?)?;
         fs::rename(temporary, folder.join("transcript.json"))
     }
+}
+
+/// Replace whole words, also with an "s" at the end as in "Strahds Schloss".
+pub fn replace_word(text: &str, from: &str, to: &str) -> (String, usize) {
+    let (mut result, mut count, mut done) = (String::new(), 0, 0);
+    if from.is_empty() {
+        return (text.into(), 0);
+    }
+    for (at, _) in text.match_indices(from) {
+        let rest = &text[at + from.len()..];
+        let rest = rest.strip_prefix('s').unwrap_or(rest);
+        if !text[..at].ends_with(char::is_alphanumeric) && !rest.starts_with(char::is_alphanumeric) {
+            result += &text[done..at];
+            result += to;
+            done = at + from.len();
+            count += 1;
+        }
+    }
+    (result + &text[done..], count)
 }
 
 /// Models that run on this computer, best suited first.

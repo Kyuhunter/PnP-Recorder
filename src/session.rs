@@ -155,6 +155,27 @@ impl Session {
         fs::rename(temporary, self.folder.join("session.json"))
     }
 
+    /// Put it into another campaign, or into none. A title that was made by the app follows.
+    pub fn move_to(&mut self, campaign: Option<Campaign>) {
+        let digits = |text: &str| !text.is_empty() && text.chars().all(|c| c.is_ascii_digit());
+        let is_date = |text: &str| text.len() == 10 && text.split('-').all(digits);
+        let by_app = match &self.campaign {
+            Some(old) => self.title.strip_prefix(&format!("{} #{} - ", old.name, old.number)).is_some_and(is_date),
+            None if self.title.strip_prefix("Session ").is_some_and(is_date) => true,
+            None => {
+                let words: Vec<_> = self.title.split(' ').collect();
+                words.len() == 4 && words[0] == "Session" && digits(words[1]) && digits(words[3])
+            }
+        };
+        if by_app && let Some(date) = self.created.get(..10) {
+            self.title = match &campaign {
+                Some(new) => format!("{} #{} - {date}", new.name, new.number),
+                None => format!("Session {date}"),
+            };
+        }
+        self.campaign = campaign;
+    }
+
     pub fn length(&self) -> f64 {
         self.duration.unwrap_or(0.0)
     }

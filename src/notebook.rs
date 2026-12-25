@@ -192,6 +192,71 @@ fn link_sessions(root: &Path, campaign: &str) -> io::Result<()> {
     write(&page, &text)
 }
 
+fn campaign_property(name: &str) -> String {
+    format!("\ncampaign: \"[[{}]]\"\n", file_name(name))
+}
+
+/// Let a campaign's folder, its page and the links to that follow a new name.
+pub fn rename_campaign(root: &Path, old: &str, new: &str) -> io::Result<()> {
+    if !root.is_dir() {
+        return Err(io::Error::new(io::ErrorKind::NotFound, format!("{} does not exist.", root.display())));
+    }
+    let (from, to) = (campaign_folder(root, old), campaign_folder(root, new));
+    if from == to || !from.is_dir() {
+        return Ok(());
+    }
+    if to.exists() {
+        return Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("There already is {} in your notes.", to.display())));
+    }
+    fs::rename(&from, &to)?;
+    let (old_name, new_name) = (file_name(old), file_name(new));
+    let (page, new_page) = (to.join(format!("{old_name}.md")), to.join(format!("{new_name}.md")));
+    if page.exists() && !new_page.exists() {
+        fs::rename(page, new_page)?;
+    }
+    for path in notes(&to) {
+        let Ok(text) = fs::read_to_string(&path) else { continue };
+        let changed = if text.contains(MARK) { // what is in blocks stays, or they would look edited
+            text.replacen(&campaign_property(old), &campaign_property(new), 1)
+        } else {
+            ["]]", "|", "#"].iter().fold(text.clone(), |text, end| {
+                text.replace(&format!("[[{old_name}{end}"), &format!("[[{new_name}{end}"))
+            })
+        };
+        if changed != text {
+            write(&path, &changed)?;
+        }
+    }
+    Ok(())
+}
+
+/// Let a session's note follow it from `old` to where the session is now.
+pub fn move_session(root: &Path, old: &Session, new: &Session) -> io::Result<()> {
+    let Some(campaign) = &new.campaign else { return Ok(()) };
+    let start = start(&session_id(new));
+    let Some(path) = notes(root).into_iter().find(|path| fs::read_to_string(path).is_ok_and(|text| text.contains(&start)))
+        else { return Ok(()) };
+    let text = fs::read_to_string(&path)?;
+    let mut changed = text.clone();
+    if let Some(old) = &old.campaign {
+        changed = changed.replacen(&format!("{}session: {}\n", campaign_property(&old.name), old.number),
+            &format!("{}session: {}\n", campaign_property(&campaign.name), campaign.number), 1);
+    }
+    write(&path, &changed)?;
+    let folder = campaign_folder(root, &campaign.name);
+    if !path.starts_with(&folder) {
+        let (folder, name) = (folder.join("Sessions"), stem(&path));
+        fs::create_dir_all(&folder)?;
+        let target = (1..).map(|n| folder.join(if n == 1 { format!("{name}.md") } else { format!("{name} ({n}).md") }))
+            .find(|path| !path.exists()).unwrap();
+        fs::rename(&path, target)?; // keeps its name, so that links to it still work
+    }
+    match &old.campaign {
+        Some(old) if campaign_folder(root, &old.name).is_dir() => link_sessions(root, &old.name),
+        _ => Ok(()),
+    }
+}
+
 /// The names of a campaign's pages, latest first: people, places and so on.
 pub fn names(root: &Path, campaign: &str) -> Vec<String> {
     let folder = campaign_folder(root, campaign);

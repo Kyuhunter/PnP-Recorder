@@ -215,3 +215,60 @@ fn questions_find_what_fits() {
     assert!(asked.user.contains("die Mühle zu reparieren") && asked.user.contains("Answer: Jemand mit"), "{}", asked.user);
     assert_eq!(clean(" **[[Ireena]]** fled. "), "Ireena fled.");
 }
+
+#[test]
+fn names_come_from_who_plays_whom() {
+    let about = |text: &str| pnp_recorder::summary::About { characters: text.into(), ..Default::default() }.names();
+    assert_eq!(about("Ben plays Thorin Eisenfaust, a dwarf.\nAna is the game master"), ["Ben", "Thorin Eisenfaust", "Ana"]);
+    assert_eq!(about("- Ana: Mira von Barovia (Elfe)\n- Der Spieler Ben spielt D'Artagnan"), ["Ana", "Mira", "Barovia", "Elfe", "Ben", "D'Artagnan"]);
+    assert!(about("").is_empty());
+}
+
+#[test]
+fn notes_follow_a_campaign_with_a_new_name() {
+    use pnp_recorder::notebook::rename_campaign;
+    let (root, mut first, second) = setup("rename");
+    for session in [&first, &second] {
+        write_session(&root, session, "", Mode::Create).unwrap();
+    }
+    let old = root.join("Curse Strahd");
+    fs::write(old.join("Ireena.md"), "Lives in [[Curse Strahd]], see [[Curse Strahd|here]] and [[Curse Strahd 9]]").unwrap();
+    rename_campaign(&root, "Curse: Strahd", "Barovia").unwrap();
+    let new = root.join("Barovia");
+    assert!(!old.exists() && new.join("Barovia.md").exists() && !new.join("Curse Strahd.md").exists());
+    assert_eq!(fs::read_to_string(new.join("Ireena.md")).unwrap(), "Lives in [[Barovia]], see [[Barovia|here]] and [[Curse Strahd 9]]");
+    first.move_to(Some(Campaign { name: "Barovia".into(), number: 9 }));
+    assert!(first.title.starts_with("Barovia #9 - 20"), "{}", first.title);
+    assert!(fs::read_to_string(find(&root, &first).unwrap()).unwrap().contains("campaign: \"[[Barovia]]\""));
+    first.notes = "New".into();
+    assert_eq!(write_session(&root, &first, "", Mode::Update).unwrap(), Outcome::Written, "not taken for edited");
+    // Nothing is mixed with a folder that is already there.
+    fs::create_dir(root.join("Other")).unwrap();
+    assert!(rename_campaign(&root, "Barovia", "Other").is_err() && new.exists());
+    rename_campaign(&root, "Unknown", "Whatever").unwrap();
+}
+
+#[test]
+fn a_note_follows_its_session() {
+    use pnp_recorder::notebook::move_session;
+    let (root, first, second) = setup("move");
+    for session in [&first, &second] {
+        write_session(&root, session, "", Mode::Create).unwrap();
+    }
+    let path = find(&root, &first).unwrap();
+    fs::write(&path, fs::read_to_string(&path).unwrap() + "\nMine\n").unwrap();
+    let mut moved = first.clone();
+    moved.move_to(Some(Campaign { name: "Other".into(), number: 3 }));
+    move_session(&root, &first, &moved).unwrap();
+    let text = fs::read_to_string(root.join("Other/Sessions").join(path.file_name().unwrap())).unwrap();
+    assert!(text.starts_with("---\ncampaign: \"[[Other]]\"\nsession: 3\n") && text.contains("Mine"), "{text}");
+    assert!(!path.exists());
+    let page = fs::read_to_string(root.join("Curse Strahd/Curse Strahd.md")).unwrap();
+    assert!(!page.contains("Strahd 9 -") && page.contains("Strahd 10 -"), "{page}");
+    assert_eq!(write_session(&root, &moved, "", Mode::Update).unwrap(), Outcome::Written);
+    assert!(fs::read_to_string(root.join("Other/Other.md")).unwrap().contains("Strahd 9 -"));
+    // Titles given by hand stay.
+    moved.title = "The feast".into();
+    moved.move_to(None);
+    assert_eq!((moved.title.as_str(), moved.campaign), ("The feast", None));
+}

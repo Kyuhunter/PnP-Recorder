@@ -47,7 +47,7 @@ import glob, json, sys
 sessions = [json.load(open(p)) for p in sorted(glob.glob(sys.argv[1] + "/*/session.json"))]
 assert len(sessions) == 2 and all(s["duration"] for s in sessions), sessions
 assert [m["text"] for m in sessions[0]["markers"]] == ["Thorin joined", "hi m"]
-for session, number in zip(sessions, (7, 8)):
+for session, number in zip(sessions, (77, 8)): # the first one was moved
     assert session["campaign"] == {"name": "Curse of Strahd", "number": number}, session
     assert session["title"] == f"Curse of Strahd #{number} - {session['created'][:10]}", session
 for session in sessions: # the second time, the bot crashed after starting both tracks

@@ -6,6 +6,7 @@ import { EncryptionDialog } from "encryption.slint";
 import { SettingsPage } from "settings.slint";
 import { CampaignDialog, PageItem, PagesDialog } from "campaign.slint";
 import { AskPage, MessageItem } from "ask.slint";
+import { CorrectDialog, MoveDialog } from "correct.slint";
 import { SummaryDialog } from "summary.slint";
 import { LineItem, TranscribeDialog, TranscriptView } from "transcribe.slint";
 export { LineItem }
@@ -161,6 +162,25 @@ export component AppWindow inherits Window {
     callback restore-prompt;
     in-out property <bool> campaign-asking;
     in property <string> campaign-name;
+    in-out property <string> campaign-new-name;
+    in-out property <bool> move-asking;
+    in-out property <int> move-campaign;
+    in-out property <int> move-number: 1;
+    in property <string> move-effect;
+    callback open-move;
+    callback move-selected;
+    callback move-edited;
+    callback move-closed(bool);
+    in-out property <bool> correct-asking;
+    in property <string> correct-line;
+    in-out property <string> correct-text;
+    in-out property <string> correct-from;
+    in-out property <string> correct-to;
+    in property <string> correct-found;
+    in-out property <bool> correct-summary;
+    callback open-correct(int);
+    callback correct-edited;
+    callback correct-closed(bool);
     in-out property <string> campaign-system;
     in-out property <string> campaign-setting;
     in-out property <string> campaign-characters;
@@ -748,6 +768,7 @@ export component AppWindow inherits Window {
                             font-size: 18px;
                             edited => { root.edited(root.session-title, root.notes); }
                         }
+                        if root.campaigns.length > 1: Button { text: "Move…"; clicked => { root.open-move(); } }
                         if root.audio-gone: Text {
                             text: "Audio deleted";
                             color: Palette.foreground;
@@ -967,6 +988,10 @@ export component AppWindow inherits Window {
                                 Tab { text: "Summary"; current: root.panel == 2; clicked => { root.panel = 2; } }
                                 Rectangle { horizontal-stretch: 1; }
                                 if root.panel == 0 && root.notes-has-note: Button { text: "Open in Obsidian"; clicked => { root.notes-open(); } }
+                                if root.panel == 1 && root.transcript.length > 0: Button {
+                                    text: "Replace…";
+                                    clicked => { root.open-correct(-1); }
+                                }
                                 if root.panel == 1: Button { text: "Transcribe…"; enabled: !root.audio-gone; clicked => { root.open-transcribe(); } }
                                 if root.panel == 2 && root.notes-has-note: Button {
                                     text: "Update pages…";
@@ -1015,6 +1040,7 @@ export component AppWindow inherits Window {
                                 progress: root.transcribe-progress;
                                 cancel => { root.cancel-transcribe(); }
                                 jump(i) => { root.jump-line(i); keys.focus(); }
+                                correct(i) => { root.open-correct(i); }
                             }
                         }
                     }
@@ -1040,11 +1066,32 @@ export component AppWindow inherits Window {
 
     if root.campaign-asking: CampaignDialog {
         name: root.campaign-name;
+        new-name <=> root.campaign-new-name;
+        recording: root.recording;
         system <=> root.campaign-system;
         setting <=> root.campaign-setting;
         characters <=> root.campaign-characters;
         has-notes: root.notes-folder != "";
         done(confirmed) => { root.campaign-closed(confirmed); keys.focus(); }
+    }
+    if root.move-asking: MoveDialog {
+        campaigns: root.campaigns;
+        campaign <=> root.move-campaign;
+        number <=> root.move-number;
+        effect: root.move-effect;
+        selected => { root.move-selected(); }
+        edited => { root.move-edited(); }
+        done(confirmed) => { root.move-closed(confirmed); keys.focus(); }
+    }
+    if root.correct-asking: CorrectDialog {
+        line: root.correct-line;
+        text <=> root.correct-text;
+        from <=> root.correct-from;
+        to <=> root.correct-to;
+        found: root.correct-found;
+        summary <=> root.correct-summary;
+        edited => { root.correct-edited(); }
+        done(confirmed) => { root.correct-closed(confirmed); keys.focus(); }
     }
     if root.pages-asking: PagesDialog {
         pages: root.pages;

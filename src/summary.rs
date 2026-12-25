@@ -53,7 +53,33 @@ pub struct About {
     pub characters: String,
 }
 
+/// Words that begin sentences and lists, but no names.
+const NO_NAMES: [&str; 34] = ["the", "a", "an", "and", "he", "she", "they", "his", "her", "is", "our", "we", "player", "players",
+    "character", "characters", "der", "die", "das", "ein", "eine", "und", "er", "sie", "ist", "sein", "seine", "ihr", "ihre",
+    "unser", "unsere", "wir", "spieler", "charaktere"];
+
 impl About {
+    /// What looks like a name under "Who plays whom", such as "Thorin Eisenfaust".
+    pub fn names(&self) -> Vec<String> {
+        let mut names: Vec<String> = Vec::new();
+        for part in self.characters.split(|c: char| !(c.is_alphanumeric() || matches!(c, ' ' | '-' | '\'' | '’'))) {
+            let words = part.split(' ').chain([""]).map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()));
+            let mut name = String::new();
+            for word in words {
+                if word.starts_with(char::is_uppercase) && !NO_NAMES.contains(&&*word.to_lowercase()) {
+                    name += if name.is_empty() { "" } else { " " };
+                    name += word;
+                } else if !name.is_empty() {
+                    let name = std::mem::take(&mut name);
+                    if name.chars().count() > 1 && !names.contains(&name) {
+                        names.push(name);
+                    }
+                }
+            }
+        }
+        names
+    }
+
     pub fn text(&self) -> String {
         [("Game system", &self.system), ("Setting", &self.setting), ("Who plays whom", &self.characters)].into_iter()
             .filter(|(_, text)| !text.trim().is_empty()).map(|(name, text)| format!("{name}:\n{}", text.trim()))

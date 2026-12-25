@@ -4,15 +4,21 @@ import { Label, Window } from "summary.slint";
 // What a language model should know about a campaign.
 export component CampaignDialog inherits Window {
     in property <string> name;
+    in-out property <string> new-name;
+    in property <bool> recording;
     in-out property <string> system;
     in-out property <string> setting;
     in-out property <string> characters;
     in property <bool> has-notes;
     callback done(bool);
-    title: root.name == "" ? "Sessions without a campaign" : root.name;
+    title: root.name == "" ? "Sessions without a campaign" : "Campaign";
     wide: 640px;
     closed => { root.done(false); }
-    Label { text: "Summaries and page suggestions use this, so that they fit your campaign. Everything is optional."; }
+    if root.name != "": LineEdit { text <=> root.new-name; enabled: !root.recording; font-size: 16px; }
+    if root.new-name != root.name: Label {
+        text: "Its sessions follow the new name. In your notes, the campaign's folder and page are renamed, and links to that page are updated.";
+    }
+    Label { text: "Summaries, page suggestions and the Ask tab use this. Everything is optional."; }
     Label { text: "Game system:"; font-weight: 700; }
     LineEdit { text <=> root.system; placeholder-text: "Such as D&D 5e or Das Schwarze Auge"; }
     Label { text: "Setting:"; font-weight: 700; }
@@ -24,7 +30,7 @@ export component CampaignDialog inherits Window {
         wrap: word-wrap;
         placeholder-text: "The world, its tone, and what has happened so far";
     }
-    Label { text: "Who plays whom:"; font-weight: 700; }
+    Label { text: "Who plays whom (also helps the transcription to spell these names right):"; font-weight: 700; }
     TextEdit {
         vertical-stretch: 1;
         min-height: 60px;

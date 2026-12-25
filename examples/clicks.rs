@@ -343,6 +343,21 @@ fn main() {
                 assert!(ui.get_dialog_title().is_empty());
                 ui.invoke_summary_closed(true);
                 assert!(!ui.get_summary_asking());
+                // Another name for the campaign, and back.
+                for (old, new) in [("Curse of Strahd", "Barovia"), ("Barovia", "Curse of Strahd")] {
+                    ui.invoke_edit_session_campaign();
+                    assert_eq!(ui.get_campaign_new_name(), old);
+                    ui.set_campaign_new_name(new.into());
+                    shot("rename-campaign");
+                    ui.invoke_campaign_closed(true);
+                    assert_eq!(ui.get_dialog_text(), "");
+                    assert_eq!(ui.get_filters().row_data(1).unwrap(), new);
+                    assert!(ui.get_session_title().starts_with(&format!("{new} #")), "{}", ui.get_session_title());
+                    assert!(notes.join(new).join("Strahd.md").exists() && !notes.join(old).exists());
+                    ui.invoke_edit_session_campaign();
+                    assert!(ui.get_campaign_setting().contains("A gothic land")); // moved along
+                    ui.invoke_campaign_closed(false);
+                }
                 ui.set_tab(0);
                 click(95.0, 580.0);
             }
@@ -418,6 +433,44 @@ fn main() {
                 assert_eq!((ui.get_pages_asking(), ui.get_dialog_text().as_str()), (false, "Added to 2 pages."));
                 shot("pages-added");
                 press(Key::Return.into());
+                // Correct a line, and a word everywhere.
+                ui.set_panel(1);
+                let said = ui.get_transcript().row_data(1).unwrap().text;
+                let word = said.split(' ').next().unwrap().to_owned();
+                ui.invoke_open_correct(0);
+                assert_eq!(ui.get_correct_text(), ui.get_transcript().row_data(0).unwrap().text);
+                ui.set_correct_text("Quite different".into());
+                ui.set_correct_from(word.as_str().into());
+                ui.set_correct_to("Vallaki".into());
+                ui.invoke_correct_edited();
+                assert!(ui.get_correct_found().starts_with("Found "));
+                shot("correct");
+                ui.invoke_correct_closed(true);
+                assert_eq!(ui.get_transcript().row_data(0).unwrap().text, "Quite different");
+                assert!(ui.get_transcript().row_data(1).unwrap().text.starts_with("Vallaki"));
+                assert!(std::fs::read_to_string(session.join("transcript.txt")).unwrap().contains(": Quite different\n"));
+                ui.invoke_open_correct(0);
+                ui.set_correct_text("".into());
+                ui.invoke_correct_closed(true);
+                assert_eq!(ui.get_transcript().row_count(), 39);
+                shot("corrected");
+                // Out of its campaign, and back with another number.
+                ui.invoke_open_move();
+                assert_eq!(ui.get_move_campaign(), 1);
+                ui.set_move_campaign(0);
+                ui.invoke_move_selected();
+                assert!(ui.get_move_effect().starts_with("Without a campaign"));
+                ui.invoke_move_closed(true);
+                ui.invoke_open_move();
+                assert_eq!(ui.get_move_campaign(), 0);
+                ui.set_move_campaign(1);
+                ui.invoke_move_selected();
+                ui.set_move_number(77);
+                ui.invoke_move_edited();
+                shot("move");
+                ui.invoke_move_closed(true);
+                assert_eq!(ui.get_dialog_text(), "");
+                assert!(ui.get_session_title().starts_with("Curse of Strahd #77 - "), "{}", ui.get_session_title());
                 ui.invoke_open_pages(); // nothing is left, so this asks for more
                 assert_eq!(ui.get_dialog_title(), "Look for news about your pages?");
                 assert!(ui.get_dialog_text().contains("in this session: Strahd."), "{}", ui.get_dialog_text());

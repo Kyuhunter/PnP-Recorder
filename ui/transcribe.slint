@@ -10,6 +10,7 @@ export component TranscriptView inherits VerticalLayout {
     in property <float> progress;
     callback cancel;
     callback jump(int);
+    callback correct(int);
     spacing: 6px;
     if root.status != "": HorizontalLayout {
         vertical-stretch: 0;
@@ -65,6 +66,15 @@ export component TranscriptView inherits VerticalLayout {
                         color: line.color;
                         font-weight: 700;
                         overflow: elide;
+                    }
+                    Text {
+                        text: "Correct…";
+                        color: Palette.foreground;
+                        opacity: change.has-hover ? 1 : area.has-hover || i == root.current ? 0.6 : 0;
+                        accessible-role: button;
+                        accessible-label: "Correct this line";
+                        accessible-action-default => { root.correct(i); }
+                        change := TouchArea { mouse-cursor: pointer; clicked => { root.correct(i); } }
                     }
                 }
                 Text { width: 100%; text: line.text; color: Palette.foreground; wrap: word-wrap; }

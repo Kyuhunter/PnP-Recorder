@@ -118,13 +118,17 @@ it in the settings; it is kept in your password store.
 If a transcription is interrupted, start it again with the same settings and it
 continues where it stopped.
 
+Names of players, characters and pages are given to the model as hints, so that it can spell them right.
+If something is still wrong, click **Correct…** in a line, or **Replace…** to change a word in the whole
+session, and in its summary too if you want. Transcribing again discards these corrections.
+
 ## Summaries
 
 Once a session has a transcript, open **Summary** on the Review tab and click **Summarise…**.
 You decide what the language model is told:
 
 - **About the campaign:** its game system, setting and who plays whom. Enter this once for each
-  campaign with **Edit…** on the Record tab. If you use notes, `[[Page]]` includes the text of a page.
+  campaign with **Edit…** on the Record tab. You can also rename the campaign there. If you use notes, `[[Page]]` includes the text of a page.
 - **What the summary should contain:** your instructions, remembered for all campaigns.
 - **The system prompt**, in the settings: how to write summaries in general.
 
@@ -150,7 +154,8 @@ In the settings, choose a folder under **Notes in Obsidian**, preferably one of 
 - You can move and rename notes within the campaign's folder. Deleted notes stay deleted.
 - The names of your pages help the transcription to spell them right.
 - Transcripts stay in the session's folder. Notes are not encrypted.
-- Sessions without a campaign get no note.
+- Sessions without a campaign get no note. **Move…** on the Review tab puts a session into a campaign
+  or into another one, and its note follows.
 
 ### Keeping pages up to date
 

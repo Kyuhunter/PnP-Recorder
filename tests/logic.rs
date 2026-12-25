@@ -184,3 +184,30 @@ fn the_bot_never_joins_a_strangers_call() {
     assert_eq!(pick_channel(&channels, None), Some(1));
     assert_eq!(pick_channel(&[], None), None);
 }
+
+#[test]
+fn words_are_replaced_whole() {
+    use pnp_recorder::transcript::replace_word;
+    let replace = |text| replace_word(text, "Strad", "Strahd");
+    assert_eq!(replace("Strad, Strads Schloss, Stradivari. (Strad)"), ("Strahd, Strahds Schloss, Stradivari. (Strahd)".into(), 3));
+    assert_eq!(replace("Bistrad strad"), ("Bistrad strad".into(), 0));
+    assert_eq!(replace_word("Ö Ü Ö", "Ö", ""), (" Ü ".into(), 2));
+    assert_eq!(replace_word("text", "", "x"), ("text".into(), 0));
+}
+
+#[test]
+fn a_session_can_get_a_campaign_later() {
+    let folder = std::env::temp_dir().join(format!("pnp-move-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let mut session = Session::create(&folder, "", None).unwrap();
+    session.move_to(Some(Campaign { name: "Strahd".into(), number: 2 }));
+    assert_eq!(session.title, format!("Strahd #2 - {}", &session.created[..10]));
+    session.move_to(None);
+    assert_eq!(session.title, format!("Session {}", &session.created[..10]));
+    session.move_to(Some(Campaign { name: "Strahd".into(), number: 3 }));
+    assert!(session.title.starts_with("Strahd #3 - "));
+    session.title = "Bot test – General".into();
+    session.move_to(Some(Campaign { name: "Other".into(), number: 1 }));
+    assert_eq!(session.title, "Bot test – General");
+    std::fs::remove_dir_all(folder).unwrap();
+}

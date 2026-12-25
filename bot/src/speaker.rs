@@ -150,7 +150,8 @@ impl Speaker {
             }
         };
         self.last = Some(Last { stream: packet.stream, sequence: packet.sequence, timestamp: packet.timestamp, frames,
-            silent: data == Some(&SILENCE) });
+            // Without knowing what was in it, only arrival times tell whether this was the end.
+            silent: data.is_none_or(|data| *data == SILENCE) });
     }
 
     fn conceal(&mut self, next: Option<&[u8]>, frames: usize) {

@@ -1,0 +1,72 @@
+import { Button, CheckBox, ComboBox, LineEdit, SpinBox, TextEdit } from "std-widgets.slint";
+import { Label, Window } from "summary.slint";
+
+// Corrects one line of a transcript, or a word everywhere.
+export component CorrectDialog inherits Window {
+    in property <string> line; // when it was said and by whom. Empty: only words
+    in-out property <string> text;
+    in-out property <string> from;
+    in-out property <string> to;
+    in property <string> found;
+    in-out property <bool> summary;
+    callback edited;
+    callback done(bool);
+    title: "Correct the transcript";
+    wide: 620px;
+    closed => { root.done(false); }
+    if root.line != "": Label { text: root.line; font-weight: 700; }
+    if root.line != "": TextEdit { height: 90px; text <=> root.text; wrap: word-wrap; }
+    if root.line != "": Label { text: "Leave it empty to remove the line."; opacity: 0.7; }
+    Label { text: "Replace a word or name in the whole session:"; font-weight: 700; }
+    HorizontalLayout {
+        spacing: 8px;
+        LineEdit { horizontal-stretch: 1; text <=> root.from; placeholder-text: "Misheard, such as Strad"; edited => { root.edited(); } }
+        LineEdit { horizontal-stretch: 1; text <=> root.to; placeholder-text: "Correct, such as Strahd"; edited => { root.edited(); } }
+    }
+    CheckBox { text: "Also in the summary"; checked <=> root.summary; toggled => { root.edited(); } }
+    if root.found != "": Label { text: root.found; }
+    HorizontalLayout {
+        alignment: end;
+        spacing: 8px;
+        Button { text: "Save"; primary: true; enabled: root.from == "" || root.to != ""; clicked => { root.done(true); } }
+        Button { text: "Cancel"; clicked => { root.done(false); } }
+    }
+}
+
+// Moves a session to another campaign.
+export component MoveDialog inherits Window {
+    in property <[string]> campaigns; // the first one is none
+    in-out property <int> campaign;
+    in-out property <int> number;
+    in property <string> effect;
+    callback selected;
+    callback edited;
+    callback done(bool);
+    title: "Move this session";
+    wide: 560px;
+    closed => { root.done(false); }
+    HorizontalLayout {
+        spacing: 8px;
+        ComboBox {
+            horizontal-stretch: 1;
+            model: root.campaigns;
+            current-index <=> root.campaign;
+            selected => { root.selected(); }
+        }
+        if root.campaign > 0: Label { text: "Session #"; vertical-alignment: center; }
+        if root.campaign > 0: SpinBox {
+            width: 110px;
+            minimum: 1;
+            maximum: 9999;
+            value <=> root.number;
+            edited => { root.edited(); }
+        }
+    }
+    Label { text: root.effect; }
+    HorizontalLayout {
+        alignment: end;
+        spacing: 8px;
+        Button { text: "Move"; primary: true; clicked => { root.done(true); } }
+        Button { text: "Cancel"; clicked => { root.done(false); } }
+    }
+}
