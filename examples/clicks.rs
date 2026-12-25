@@ -307,6 +307,15 @@ fn main() {
                 shot("notes-on");
                 std::fs::write(notes.join("Curse of Strahd/Strahd.md"), "Counts are vampires").unwrap();
                 ui.set_panel(2);
+                click(200.0, 20.0); // the tab for questions
+                assert_eq!((ui.get_tab(), ui.get_messages().row_count()), (3, 0));
+                shot("ask-empty");
+                click(400.0, 610.0);
+                "her help".chars().for_each(|c| press(c.into()));
+                press(Key::Return.into());
+                assert_eq!((ui.get_messages().row_count(), ui.get_question().as_str()), (1, ""));
+                shot("asking");
+                ui.set_tab(1);
                 app.borrow_mut().open_summary();
                 assert!(ui.get_summary_asking() && !ui.get_summary_has_previous());
                 assert!(ui.get_summary_how().starts_with("Claude, "));
@@ -339,6 +348,15 @@ fn main() {
             }
             14 => {
                 assert_eq!((ui.get_summary().as_str(), ui.get_summarizing().as_str()), ("They met [[Strahd]].", ""));
+                ui.set_tab(3);
+                assert_eq!(ui.get_messages().row_data(1).unwrap().text, "You promised her help");
+                shot("answered");
+                ui.set_question("more".into());
+                ui.invoke_ask_question();
+                ui.invoke_cancel_question(); // gives the question back
+                assert_eq!((ui.get_messages().row_count(), ui.get_question().as_str()), (2, "more"));
+                ui.invoke_clear_asked();
+                assert_eq!(ui.get_messages().row_count(), 0);
                 ui.set_tab(1);
                 shot("summary");
                 ui.set_tab(0);

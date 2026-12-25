@@ -4,7 +4,7 @@ use std::io::Write;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use pnp_recorder::pages;
+use pnp_recorder::{ask, pages};
 use pnp_recorder::service_key;
 use pnp_recorder::settings::Settings;
 use pnp_recorder::vault::{self, Key};
@@ -54,6 +54,14 @@ fn transcribe() -> Result<(), String> {
             let key = service_key::load(host);
             if key.is_none() && url.starts_with("https") {
                 return Err(format!("There is no API key for {host} yet. Please enter one in the settings."));
+            }
+            if let Some(question) = &request.question {
+                report(&Report::Progress { text: "Searching".into(), done: -1.0 });
+                let (prompt, found) = ask::prompt(question)?;
+                report(&Report::Progress { text: "Waiting for an answer".into(), done: -1.0 });
+                let text = ask::clean(&chat::ask(url, model, key.as_deref(), &prompt)?);
+                report(&Report::Answer { text, found });
+                return Ok(());
             }
             if let Some(prompt) = &request.summary {
                 report(&Report::Progress { text: if request.pages { "Looking for news about your pages" } else { "Summarising" }.into(), done: -1.0 });

@@ -7,6 +7,15 @@ if sys.argv[1:2] == ["models"]:
     print(json.dumps({"Ok": [f"whisper-{i}" for i in range(12)]}))
     sys.exit()
 request = json.loads(sys.stdin.readline())
+if request["question"]:
+    question = request["question"]
+    assert question["campaign"] == "Curse of Strahd" and "Ana is the game master" in question["about"], question
+    if question["before"]:
+        print(json.dumps({"report": "failed", "text": "Out of ideas"}), flush=True)
+    else:
+        print(json.dumps({"report": "answer", "text": "You promised " + question["text"], "found": "Looked at 1 page"}), flush=True)
+        print(json.dumps({"report": "finished"}), flush=True)
+    sys.exit()
 if request["summary"]:
     asked = request["summary"]["user"]
     assert request["engine"] == {"online": {"url": "https://api.anthropic.com/v1", "model": "claude-sonnet-5-6"}}

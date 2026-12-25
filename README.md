@@ -162,6 +162,15 @@ the session; nothing is changed or removed.
 To keep secrets from the service, give a page the property `private: true`, or put text between `%%`.
 This doesn't apply to pages that you include with `[[Page]]` yourself.
 
+## Questions about a campaign
+
+On the **Ask** tab, ask things like "What did we promise Ireena?". The app searches the campaign's
+pages, summaries, notes and transcripts on your computer, and sends the parts that fit best to the service
+chosen for summaries, together with what you entered about the campaign. Below each answer, you see how
+much it looked at. Private pages and text between `%%` are left out here too.
+
+Answers can be wrong or incomplete, so check what matters. Conversations are not saved.
+
 ## Encryption
 
 Turn it on under **Encryption** in the settings. New recordings then can't be played by other

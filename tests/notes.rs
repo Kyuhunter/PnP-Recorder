@@ -173,3 +173,45 @@ fn campaigns_keep_what_was_said_before() {
     settings.campaign_about.get_mut("").unwrap().characters = "Ana leads".into();
     assert_eq!(settings.campaign_about[""].text(), "Setting:\nOne-shots\n\nWho plays whom:\nAna leads");
 }
+
+#[test]
+fn questions_find_what_fits() {
+    use pnp_recorder::ask::{Exchange, Question, clean, prompt};
+    use pnp_recorder::transcript::Transcript;
+    let (root, first, second) = setup("ask");
+    first.save().unwrap();
+    let mut other = Session::create(&root.join("../library"), "Elsewhere", Some(Campaign { name: "Other".into(), number: 1 })).unwrap();
+    other.notes = "Ireena sings".into();
+    other.save().unwrap();
+    let folder = root.join("Curse Strahd");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("Ireena.md"), "A noble %%secret queen%%").unwrap();
+    fs::write(folder.join("Villain.md"), "---\nprivate: true\n---\nBen's father").unwrap();
+    pnp_recorder::summary::save(&second.folder, "The group promised to protect Ireena.").unwrap();
+    // Long small talk, with one passage that matters.
+    let mut lines: Vec<_> = (0..4000).map(|i| Line { start: f64::from(i), end: f64::from(i) + 1.0, speaker: "Ana".into(),
+        track: String::new(), text: "Und dann würfeln wir noch einmal zusammen".into() }).collect();
+    lines[2000].text = "Wir haben dem Müller versprochen, die Mühle zu reparieren".into();
+    fs::write(first.folder.join("transcript.json"), serde_json::to_vec(&Transcript { lines, ..Default::default() }).unwrap()).unwrap();
+
+    let mut question = Question { library: root.join("../library"), notes: Some(root.clone()), campaign: "Curse: Strahd".into(),
+        about: "Gothic".into(), before: Vec::new(), text: "Was war mit der Mühlen-Sache?".into() };
+    let (asked, found) = prompt(&question).unwrap();
+    assert!(asked.user.contains("die Mühle zu reparieren") && asked.user.contains(", 0:33:"), "{}", asked.user);
+    for part in ["Gothic", "<page name=\"Ireena\">\nA noble", "promised to protect", "Bring dice", "<question>\nWas war mit"] {
+        assert!(asked.user.contains(part), "{part} in {}", asked.user);
+    }
+    for part in ["queen", "father", "sings", "conversation"] {
+        assert!(!asked.user.contains(part), "{part} in {}", asked.user);
+    }
+    assert!(asked.user.len() < 60_000, "{}", asked.user.len());
+    assert!(found.starts_with("Looked at 1 page, 2 session records and "), "{found}");
+    assert!(asked.user.find("Bring dice") < asked.user.find("promised to protect"), "oldest first");
+
+    // A follow-up question is understood from the one before.
+    question.before.push(Exchange { question: "Wer ist der Müller?".into(), answer: "Jemand mit einer Mühle.".into() });
+    question.text = "Hat er noch etwas gesagt?".into();
+    let asked = prompt(&question).unwrap().0;
+    assert!(asked.user.contains("die Mühle zu reparieren") && asked.user.contains("Answer: Jemand mit"), "{}", asked.user);
+    assert_eq!(clean(" **[[Ireena]]** fled. "), "Ireena fled.");
+}

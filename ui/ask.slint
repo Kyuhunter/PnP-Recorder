@@ -1,0 +1,122 @@
+import { Button, ComboBox, LineEdit, Palette, ScrollView } from "std-widgets.slint";
+
+export struct MessageItem { mine: bool, text: string, found: string }
+
+// Answers questions about a campaign.
+export component AskPage inherits VerticalLayout {
+    in property <[string]> campaigns;
+    in-out property <int> campaign;
+    in property <[MessageItem]> messages;
+    in property <string> how; // the service and model
+    in property <bool> here; // everything stays on this computer
+    in property <string> status; // while waiting for an answer
+    in-out property <string> question;
+    callback select(int);
+    callback ask;
+    callback cancel;
+    callback clear;
+    callback change;
+    padding: 20px;
+    spacing: 10px;
+    HorizontalLayout {
+        spacing: 8px;
+        ComboBox {
+            horizontal-stretch: 1;
+            enabled: root.status == "" && root.campaigns.length > 0;
+            model: root.campaigns;
+            current-index <=> root.campaign;
+            selected => { root.select(self.current-index); }
+        }
+        Button {
+            text: "New conversation";
+            enabled: root.messages.length > 0 && root.status == "";
+            clicked => { root.clear(); }
+        }
+    }
+    if root.messages.length == 0: Text {
+        vertical-stretch: 1;
+        text: root.campaigns.length == 0 ? "Add a campaign on the Record tab first."
+            : "Ask anything about this campaign, such as:\n\n– What did we promise Ireena?\n– Who have we met in Vallaki?\n– What happened last time?";
+        color: Palette.foreground;
+        opacity: 0.7;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        wrap: word-wrap;
+    }
+    if root.messages.length > 0: list := ScrollView {
+        vertical-stretch: 1;
+        // Keep the latest message in view.
+        changed content-height => { self.content-y = min(0px, self.visible-height - self.content-height); }
+        VerticalLayout {
+            alignment: start;
+            padding-right: 14px;
+            spacing: 10px;
+            for message in root.messages: HorizontalLayout {
+                padding-left: message.mine ? 120px : 0px;
+                padding-right: message.mine ? 0px : 60px;
+                Rectangle {
+                    border-radius: 8px;
+                    background: message.mine ? Palette.accent-background.transparentize(75%) : Palette.control-background;
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 6px;
+                        // Can be selected and copied.
+                        TextInput {
+                            text: message.text;
+                            read-only: true;
+                            single-line: false;
+                            wrap: word-wrap;
+                            color: Palette.foreground;
+                            selection-background-color: Palette.selection-background;
+                            selection-foreground-color: Palette.selection-foreground;
+                        }
+                        if message.found != "": Text {
+                            text: message.found;
+                            color: Palette.foreground;
+                            opacity: 0.6;
+                            font-size: 11px;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if root.status != "": HorizontalLayout {
+        spacing: 10px;
+        Text { horizontal-stretch: 1; text: root.status; color: Palette.foreground; vertical-alignment: center; }
+        Button { text: "Cancel"; clicked => { root.cancel(); } }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        LineEdit {
+            horizontal-stretch: 1;
+            enabled: root.campaigns.length > 0;
+            text <=> root.question;
+            placeholder-text: "Your question";
+            accepted => { root.ask(); }
+        }
+        Button {
+            text: "Ask";
+            primary: true;
+            enabled: root.question != "" && root.status == "" && root.campaigns.length > 0;
+            clicked => { root.ask(); }
+        }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        Text {
+            horizontal-stretch: 1;
+            text: root.how + (root.here ? ". Everything stays on this computer."
+                : ". With each question, it gets what you entered about the campaign and the pages, summaries, notes and transcript passages that fit best. It may charge you.");
+            color: Palette.foreground;
+            opacity: 0.7;
+            wrap: word-wrap;
+            vertical-alignment: center;
+        }
+        VerticalLayout {
+            alignment: center;
+            Button { text: "Change in settings"; clicked => { root.change(); } }
+        }
+    }
+}

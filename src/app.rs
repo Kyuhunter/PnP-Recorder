@@ -21,6 +21,7 @@ use crate::session::{Campaign, OWN, Recording, Session, Track, discord_identity,
 use crate::transcript::{self, Choices, Job, LOCAL_MODELS, Request, SERVICES, Transcript};
 use crate::notebook::{self, Mode as NoteMode, Outcome};
 use crate::pages;
+use crate::ask::{self, Exchange, Question};
 use crate::service_key;
 use crate::summary;
 use crate::vault::{self, Conversion, Encryption, Key, Store};
@@ -138,6 +139,12 @@ pub struct App {
     summary: Option<String>,
     /// Suggestions being decided on, for the session in this folder, and whether they are chosen.
     pages: Option<(PathBuf, Vec<(pages::Suggestion, bool)>)>,
+    /// The campaign that questions are about, and what was said about each one: the
+    /// exchange and what was looked at. Not saved.
+    asked_campaign: Option<String>,
+    asked: BTreeMap<String, Vec<(Exchange, String)>>,
+    /// The question that is being answered.
+    asking: Option<(String, Job)>,
     /// The last problem with writing notes, to report it only once.
     notes_error: String,
     /// News about keys for services, and the hosts they are about.
@@ -190,6 +197,9 @@ impl App {
             job: None,
             summary: None,
             pages: None,
+            asked_campaign: None,
+            asked: BTreeMap::new(),
+            asking: None,
             notes_error: String::new(),
             keys: channel(),
             listed: [None, None],
@@ -691,6 +701,7 @@ impl App {
         window.set_campaigns(names("No campaign"));
         window.set_campaign(index(&self.settings.campaign));
         window.set_filters(names("All sessions"));
+        self.show_asked();
         window.set_filter(index(&self.filter));
         let latest = self.settings.campaign.as_ref().and_then(|name| self.campaigns.get(name));
         window.set_session_number(latest.map_or(1, |number| *number as i32 + 1));
@@ -972,6 +983,14 @@ impl App {
         window.set_summary_service(at(summary::SERVICES.iter().position(|s| s.1 == choices.url), summary::SERVICES.len()));
         window.set_summary_url(choices.url.as_str().into());
         window.set_summary_model(choices.model.as_str().into());
+        self.show_ask_service();
+    }
+
+    fn show_ask_service(&self) {
+        let choices = &self.settings.summary;
+        let name = summary::SERVICES.iter().find(|s| s.1 == choices.url).map_or(&*choices.url, |s| s.0);
+        let model = if choices.model.is_empty() { "no model chosen" } else { &choices.model };
+        self.window().set_ask_how(format!("{name}, {model}").into());
     }
 
     pub fn settings_changed(&mut self) {
@@ -986,6 +1005,7 @@ impl App {
         };
         self.settings.summary.url = window.get_summary_url().trim().into();
         self.settings.summary.model = window.get_summary_model().trim().into();
+        self.show_ask_service();
         self.save_settings();
         for (i, url) in self.service_urls().iter().enumerate() {
             if self.listed[i].as_ref().is_some_and(|listed| listed != url) {
@@ -1188,7 +1208,7 @@ impl App {
         let prompt = summary::prompt(&summary::Material { system: &choices.system, session: &session, lines: &lines,
             instructions: &choices.instructions, setting: &setting, previous: &previous, pages: pages.as_deref() });
         let request = Request { session: session.folder.clone(), engine: choices.engine(), language: String::new(),
-            audio_keys: Vec::new(), names: Vec::new(), summary: Some(prompt), pages: false };
+            audio_keys: Vec::new(), names: Vec::new(), summary: Some(prompt), pages: false, question: None };
         window.set_summary_asking(false);
         self.settings.summary = choices;
         self.save_settings();
@@ -1227,6 +1247,108 @@ impl App {
         self.settings.summary.system.clear();
         self.save_settings();
         self.show_prompt();
+    }
+
+    // -- questions --------------------------------------------------------
+
+    fn asked_campaign(&self) -> Option<&String> {
+        let known = |name: &&String| self.campaigns.contains_key(*name);
+        self.asked_campaign.as_ref().filter(known).or(self.settings.campaign.as_ref().filter(known))
+            .or(self.campaigns.keys().next())
+    }
+
+    fn show_asked(&self) {
+        let window = self.window();
+        let names: Vec<SharedString> = self.campaigns.keys().map(Into::into).collect();
+        window.set_ask_campaigns(ModelRc::new(VecModel::from(names)));
+        let campaign = self.asked_campaign();
+        window.set_ask_campaign(self.campaigns.keys().position(|c| Some(c) == campaign).map_or(-1, |i| i as i32));
+        let mut items = Vec::new();
+        for (exchange, found) in campaign.and_then(|name| self.asked.get(name)).into_iter().flatten() {
+            items.push(MessageItem { mine: true, text: exchange.question.as_str().into(), found: "".into() });
+            items.push(MessageItem { mine: false, text: exchange.answer.as_str().into(), found: found.as_str().into() });
+        }
+        if let Some((question, _)) = &self.asking {
+            items.push(MessageItem { mine: true, text: question.as_str().into(), found: "".into() });
+        }
+        window.set_messages(ModelRc::new(VecModel::from(items)));
+    }
+
+    pub fn select_asked(&mut self, index: usize) {
+        self.asked_campaign = self.campaigns.keys().nth(index).cloned();
+        self.show_asked();
+    }
+
+    pub fn ask_question(&mut self) {
+        let window = self.window();
+        let text = window.get_question().trim().to_owned();
+        let Some(campaign) = self.asked_campaign().cloned() else { return };
+        if text.is_empty() || self.asking.is_some() {
+            return;
+        }
+        let choices = &self.settings.summary;
+        if choices.model.is_empty() || transcript::allowed_host(&choices.url).is_none() {
+            return self.message("Please check the service", "Questions need a service and a model. Choose them in the settings.");
+        }
+        self.save_now();
+        if !ask::has_material(&self.library, &campaign) && self.settings.notes.is_none() {
+            return self.message("Nothing to look at yet", "This campaign has no transcripts, summaries or notes so far.");
+        }
+        let question = Question { library: self.library.clone(), notes: self.settings.notes.clone(),
+            about: self.settings.campaign_about.get(&campaign).map_or(String::new(), summary::About::text),
+            before: self.asked.get(&campaign).into_iter().flatten().map(|(exchange, _)| exchange.clone()).collect(),
+            campaign: campaign.clone(), text: text.clone() };
+        let request = Request { session: self.library.clone(), engine: self.settings.summary.engine(), language: String::new(),
+            audio_keys: Vec::new(), names: Vec::new(), summary: None, pages: false, question: Some(question) };
+        match Job::start(&request) {
+            Ok(job) => {
+                self.asked_campaign = Some(campaign); // stays, even if another one is recorded for
+                self.asking = Some((text, job));
+                window.set_question("".into());
+                window.set_ask_status("Searching…".into());
+                self.show_asked();
+            }
+            Err(error) => self.message("Can't ask the model", &format!("pnp-transcribe could not be started: {error}")),
+        }
+    }
+
+    fn follow_answer(&mut self) {
+        while let Some(report) = self.asking.as_ref().and_then(|(_, job)| job.next()) {
+            match report {
+                transcript::Report::Progress { text, .. } => self.window().set_ask_status(format!("{text}…").into()),
+                transcript::Report::Answer { text, found } => {
+                    let (question, _) = self.asking.take().unwrap();
+                    if let Some(campaign) = self.asked_campaign().cloned() {
+                        self.asked.entry(campaign).or_default().push((Exchange { question, answer: text }, found));
+                    }
+                    self.window().set_ask_status("".into());
+                    self.show_asked();
+                }
+                transcript::Report::Failed { text } => {
+                    self.cancel_question();
+                    self.message("No answer", &text);
+                }
+                transcript::Report::Finished => {}
+            }
+        }
+    }
+
+    /// Stop waiting, and give the question back unless there is a new one.
+    pub fn cancel_question(&mut self) {
+        let Some((question, _)) = self.asking.take() else { return };
+        let window = self.window();
+        window.set_ask_status("".into());
+        if window.get_question().is_empty() {
+            window.set_question(question.into());
+        }
+        self.show_asked();
+    }
+
+    pub fn clear_asked(&mut self) {
+        if let Some(campaign) = self.asked_campaign().cloned() {
+            self.asked.remove(&campaign);
+            self.show_asked();
+        }
     }
 
     // -- pages ------------------------------------------------------------
@@ -1272,7 +1394,7 @@ impl App {
         let material = summary::Material { system: "", session, lines: &lines, instructions: "", setting: &setting,
             previous: "", pages: Some(&names) };
         let request = Request { session: session.folder.clone(), engine: choices.engine(), language: String::new(),
-            audio_keys: Vec::new(), names: Vec::new(), summary: Some(pages::prompt(&material, &summary, &found)), pages: true };
+            audio_keys: Vec::new(), names: Vec::new(), summary: Some(pages::prompt(&material, &summary, &found)), pages: true, question: None };
         let list = found.iter().map(|page| page.name.as_str()).collect::<Vec<_>>().join(", ");
         let text = format!("{} ({host}) gets the transcript, the summary, your notes for this session, what you entered about the campaign, the names of \
             your pages, and the text of the pages that came up in this session: {}.\n\nPages with the property \
@@ -1451,7 +1573,7 @@ impl App {
             names.extend(notebook::names(root, &campaign.name));
         }
         let request = Request { session: session.folder.clone(), engine: choices.engine(),
-            language: choices.language.clone(), audio_keys: vault::known_keys(), summary: None, names, pages: false };
+            language: choices.language.clone(), audio_keys: vault::known_keys(), summary: None, names, pages: false, question: None };
         match Job::start(&request) {
             Ok(job) => {
                 self.job = Some(job);
@@ -1512,6 +1634,7 @@ impl App {
                     self.cancel_transcribe();
                     self.show_transcript();
                 }
+                transcript::Report::Answer { .. } => {} // only for questions
                 transcript::Report::Failed { text } => {
                     let what = if self.job.as_ref().is_some_and(|job| job.pages) { "search for page news" }
                         else if self.job.as_ref().is_some_and(|job| job.summary) { "summary" } else { "transcription" };
@@ -2182,6 +2305,7 @@ impl App {
         self.follow_bot();
         self.follow_setup();
         self.follow_job();
+        self.follow_answer();
         self.follow_keys();
         self.show_sources();
         while let Ok(picked) = self.picked.1.try_recv() {
@@ -2339,6 +2463,10 @@ fn connect(window: &AppWindow, app: &Shared) {
     on!(on_campaign_closed, |app, confirmed| app.campaign_closed(confirmed));
     on!(on_prompt_edited, |app, text| app.prompt_edited(&text));
     on!(on_restore_prompt, |app| app.restore_prompt());
+    on!(on_select_asked, |app, index| app.select_asked(index as usize));
+    on!(on_ask_question, |app| app.ask_question());
+    on!(on_cancel_question, |app| app.cancel_question());
+    on!(on_clear_asked, |app| app.clear_asked());
     on!(on_open_pages, |app| app.open_pages());
     on!(on_ask_for_pages, |app| app.ask_for_pages());
     on!(on_page_toggled, |app, index, on| app.page_toggled(index as usize, on));

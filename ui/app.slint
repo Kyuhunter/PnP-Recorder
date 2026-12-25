@@ -5,6 +5,7 @@ import { CleanupDialog } from "cleanup.slint";
 import { EncryptionDialog } from "encryption.slint";
 import { SettingsPage } from "settings.slint";
 import { CampaignDialog, PageItem, PagesDialog } from "campaign.slint";
+import { AskPage, MessageItem } from "ask.slint";
 import { SummaryDialog } from "summary.slint";
 import { LineItem, TranscribeDialog, TranscriptView } from "transcribe.slint";
 export { LineItem }
@@ -166,6 +167,16 @@ export component AppWindow inherits Window {
     callback edit-campaign; // the one that is recorded for
     callback edit-session-campaign;
     callback campaign-closed(bool);
+    in property <[string]> ask-campaigns;
+    in-out property <int> ask-campaign;
+    in property <[MessageItem]> messages;
+    in property <string> ask-how;
+    in property <string> ask-status;
+    in-out property <string> question;
+    callback select-asked(int);
+    callback ask-question;
+    callback cancel-question;
+    callback clear-asked;
     in-out property <bool> pages-asking;
     in property <[PageItem]> pages;
     in property <int> pages-chosen;
@@ -373,6 +384,11 @@ export component AppWindow inherits Window {
                     text: "Review";
                     current: root.tab == 1;
                     clicked => { root.tab = 1; keys.focus(); }
+                }
+                Tab {
+                    text: "Ask";
+                    current: root.tab == 3;
+                    clicked => { root.tab = 3; keys.focus(); }
                 }
                 Rectangle { horizontal-stretch: 1; }
                 Tab {
@@ -586,6 +602,21 @@ export component AppWindow inherits Window {
                     }
                     Rectangle { width: 0px; height: 32px; }
                 }
+            }
+
+            if root.tab == 3: AskPage {
+                campaigns: root.ask-campaigns;
+                campaign <=> root.ask-campaign;
+                messages: root.messages;
+                how: root.ask-how;
+                here: root.summary-url.starts-with("http://");
+                status: root.ask-status;
+                question <=> root.question;
+                select(i) => { root.select-asked(i); }
+                ask => { root.ask-question(); }
+                cancel => { root.cancel-question(); }
+                clear => { root.clear-asked(); }
+                change => { root.open-settings(); }
             }
 
             if root.tab == 2: SettingsPage {

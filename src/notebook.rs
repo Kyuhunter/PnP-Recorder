@@ -247,15 +247,23 @@ fn without_comments(text: &str) -> String {
 pub fn mentioned(root: &Path, campaign: &str, text: &str) -> Vec<Page> {
     let text = text.to_lowercase();
     let is_word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
-    let mut pages: Vec<_> = notes(&campaign_folder(root, campaign)).into_iter().filter_map(|path| {
-        let (name, content) = (stem(&path), fs::read_to_string(&path).ok()?);
-        let wanted = name.to_lowercase();
-        let found = wanted.chars().count() > 1 && text.match_indices(&wanted).any(|(at, _)| {
+    let mut pages = pages(root, campaign);
+    pages.retain(|page| {
+        let wanted = page.name.to_lowercase();
+        wanted.chars().count() > 1 && text.match_indices(&wanted).any(|(at, _)| {
             !is_word(text[..at].chars().next_back()) && !text[at + wanted.len()..].starts_with(|c: char| {
                 c.is_alphanumeric() && c != 's' // as in "Strahds Schloss"
             })
-        });
-        (found && !content.contains(MARK) && !is_private(&content)).then(|| Page { name, text: without_comments(&content) })
+        })
+    });
+    pages
+}
+
+/// All pages of a campaign that a language model may see, by name.
+pub fn pages(root: &Path, campaign: &str) -> Vec<Page> {
+    let mut pages: Vec<_> = notes(&campaign_folder(root, campaign)).into_iter().filter_map(|path| {
+        let content = fs::read_to_string(&path).ok()?;
+        (!content.contains(MARK) && !is_private(&content)).then(|| Page { name: stem(&path), text: without_comments(&content) })
     }).collect();
     pages.sort_by(|a, b| a.name.cmp(&b.name));
     pages

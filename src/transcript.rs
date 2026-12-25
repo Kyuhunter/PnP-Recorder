@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::pipewire::{Running, command};
 use crate::session::{Session, format_time};
+use crate::ask::Question;
 use crate::summary::Prompt;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -158,6 +159,9 @@ pub struct Request {
     /// Save the answer as suggestions for pages instead.
     #[serde(default)]
     pub pages: bool,
+    /// Answer this instead. `session` doesn't matter then.
+    #[serde(default)]
+    pub question: Option<Question>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -167,6 +171,8 @@ pub enum Report {
     Progress { text: String, done: f32 },
     /// The transcript or summary has been saved.
     Finished,
+    /// The answer to a question, and what was looked at for it.
+    Answer { text: String, found: String },
     Failed { text: String },
 }
 

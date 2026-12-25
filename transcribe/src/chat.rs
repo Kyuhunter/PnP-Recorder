@@ -42,13 +42,13 @@ fn read(answer: &Value, prompt: &Prompt) -> Result<String, String> {
     match answer["stop_reason"].as_str().or(choice["finish_reason"].as_str()) {
         Some("max_tokens" | "length" | "model_context_window_exceeded") =>
             return Err("The model stopped before its text was complete. Ask for a shorter one, or use another model.".into()),
-        Some("refusal" | "content_filter") => return Err("The model declined to work on this session.".into()),
+        Some("refusal" | "content_filter") => return Err("The model declined to work on this.".into()),
         _ => {}
     }
     // Some local servers silently drop what is too long for the model.
     let sent = prompt.system.len() + prompt.user.len();
     if answer["usage"]["prompt_tokens"].as_u64().is_some_and(|read| read > 0 && (read as usize) < sent / 8) {
-        return Err("The model has only read a part of the transcript, because its context is too small. Give it a larger \
+        return Err("The model has only read a part of the material, because its context is too small. Give it a larger \
             context, or use another model.".into());
     }
     // Some models think aloud first.
