@@ -246,7 +246,7 @@ fn summaries_come_from_either_kind_of_service() {
     let request = seen.recv().unwrap();
     assert!(request.starts_with("POST /anthropic/v1/messages ") && request.to_lowercase().contains("anthropic-version: "), "{request}");
     assert!(request.contains("Bearer sk-a") && request.contains(r#""system":"Be brief""#), "{request}");
-    assert!(ask(&claude, "claude-x", Some("sk-a"), &prompt).unwrap_err().contains("before the summary was complete"));
+    assert!(ask(&claude, "claude-x", Some("sk-a"), &prompt).unwrap_err().contains("before its text was complete"));
     let other = format!("{url}/v1");
     assert_eq!(ask(&other, "x", None, &prompt).unwrap(), "They lost.");
     let request = seen.recv().and_then(|_| seen.recv()).unwrap();

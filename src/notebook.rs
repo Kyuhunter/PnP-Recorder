@@ -224,6 +224,71 @@ pub fn with_pages(text: &str, root: Option<&Path>, campaign: &str) -> Result<Str
     Ok(result)
 }
 
+/// A page that people keep, as far as a language model may see it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Page {
+    pub name: String,
+    pub text: String,
+}
+
+/// Whether a page has the property `private: true`.
+fn is_private(text: &str) -> bool {
+    let Some(rest) = text.strip_prefix("---\n") else { return false };
+    rest.lines().take_while(|line| *line != "---").filter_map(|line| line.split_once(':'))
+        .any(|(name, value)| name.trim() == "private" && value.trim() == "true")
+}
+
+/// Leave out what is between `%%`, which Obsidian hides too.
+fn without_comments(text: &str) -> String {
+    text.split("%%").step_by(2).collect::<Vec<_>>().concat().trim().into()
+}
+
+/// The pages of a campaign whose name appears in a text. Private ones are left out.
+pub fn mentioned(root: &Path, campaign: &str, text: &str) -> Vec<Page> {
+    let text = text.to_lowercase();
+    let is_word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+    let mut pages: Vec<_> = notes(&campaign_folder(root, campaign)).into_iter().filter_map(|path| {
+        let (name, content) = (stem(&path), fs::read_to_string(&path).ok()?);
+        let wanted = name.to_lowercase();
+        let found = wanted.chars().count() > 1 && text.match_indices(&wanted).any(|(at, _)| {
+            !is_word(text[..at].chars().next_back()) && !text[at + wanted.len()..].starts_with(|c: char| {
+                c.is_alphanumeric() && c != 's' // as in "Strahds Schloss"
+            })
+        });
+        (found && !content.contains(MARK) && !is_private(&content)).then(|| Page { name, text: without_comments(&content) })
+    }).collect();
+    pages.sort_by(|a, b| a.name.cmp(&b.name));
+    pages
+}
+
+/// Where a page is, or None if there is none. Notes that the app writes are no pages.
+pub fn page(root: &Path, campaign: &str, name: &str) -> Option<PathBuf> {
+    let wanted = file_name(name).to_lowercase();
+    notes(&campaign_folder(root, campaign)).into_iter().find(|path| stem(path).to_lowercase() == wanted)
+}
+
+/// Add a text at the end of a page, or make a new one. Returns whether anything was added.
+pub fn add_to_page(root: &Path, session: &Session, name: &str, kind: &str, text: &str) -> io::Result<bool> {
+    let Some(campaign) = &session.campaign else { return Ok(false) };
+    if !root.is_dir() {
+        return Err(io::Error::new(io::ErrorKind::NotFound, format!("{} does not exist.", root.display())));
+    }
+    let text = text.trim();
+    let note = find(root, session).map_or_else(|| file_name(&session.title), |path| stem(&path));
+    let addition = format!("## [[{note}]]\n\n{text}\n");
+    let Some(path) = page(root, &campaign.name, name) else {
+        let kind: String = kind.chars().filter(|c| c.is_alphanumeric() || *c == ' ').take(30).collect();
+        let path = campaign_folder(root, &campaign.name).join(format!("{}.md", file_name(name)));
+        return write(&path, &format!("---\ntype: {}\n---\n\n{addition}", kind.trim())).map(|()| true);
+    };
+    let old = fs::read_to_string(&path)?;
+    if text.is_empty() || old.contains(MARK) || old.contains(text) {
+        return Ok(false);
+    }
+    write(&path, &format!("{}{}{addition}", old, if old.is_empty() || old.ends_with("\n\n") { "" }
+        else if old.ends_with('\n') { "\n" } else { "\n\n" })).map(|()| true)
+}
+
 /// The address that shows a note in Obsidian.
 pub fn address(path: &Path) -> String {
     let path: String = path.to_string_lossy().bytes().map(|b| match b {

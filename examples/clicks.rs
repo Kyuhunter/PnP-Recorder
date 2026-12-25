@@ -109,7 +109,15 @@ fn main() {
                 shot("naming"); // also creates the text field, which takes the focus
                 "Curse  of Strahd ".chars().for_each(|c| press(c.into()));
                 press(Key::Return.into());
-                assert!(ui.get_dialog_title().is_empty());
+                assert!(ui.get_dialog_title().is_empty() && ui.get_campaign_asking());
+                assert_eq!(ui.get_campaign_name(), "Curse of Strahd");
+                ui.set_campaign_setting("A gothic land. [[Nobody]]".into());
+                ui.set_campaign_characters("Ana is the game master".into());
+                shot("campaign");
+                ui.invoke_campaign_closed(true);
+                ui.invoke_edit_campaign();
+                assert_eq!(ui.get_campaign_characters(), "Ana is the game master"); // remembered
+                ui.invoke_campaign_closed(false);
                 assert!(ui.get_default_title().starts_with("Curse of Strahd #1 - 20"));
                 ui.set_session_number(7); // as if joining a running campaign
                 ui.invoke_number_edited();
@@ -303,21 +311,26 @@ fn main() {
                 assert!(ui.get_summary_asking() && !ui.get_summary_has_previous());
                 assert!(ui.get_summary_how().starts_with("Claude, "));
                 shot("ask-summary");
-                ui.set_summary_setting("Typed before".into());
+                ui.set_summary_instructions("Typed before".into());
                 ui.invoke_open_settings(); // as its button does
                 shot("settings-again");
                 send(WindowEvent::PointerScrolled { position: slint::LogicalPosition::new(400.0, 400.0), delta_x: 0.0, delta_y: -2000.0 });
                 shot("settings-end");
                 ui.set_tab(1);
                 app.borrow_mut().open_summary();
-                assert_eq!(ui.get_summary_setting(), "Typed before"); // still there
+                assert_eq!(ui.get_summary_instructions(), "Typed before"); // still there
+                assert!(!ui.get_prompt_changed() && ui.get_system_prompt().starts_with("You write the record"));
+                ui.invoke_prompt_edited("Write like a bard.".into());
+                assert!(ui.get_prompt_changed());
                 shot("ask-again");
-                ui.set_summary_setting("A gothic land. [[Nobody]]".into());
                 ui.invoke_summary_closed(true);
                 assert_eq!(ui.get_dialog_title(), "Can't include a page");
                 press(Key::Return.into());
                 assert!(ui.get_summary_asking());
-                ui.set_summary_setting("A gothic land. [[Strahd]]".into());
+                ui.invoke_edit_session_campaign();
+                ui.set_campaign_setting("A gothic land. [[Strahd]]".into());
+                ui.invoke_campaign_closed(true);
+                assert!(ui.get_summary_about().contains("[[Strahd]]"));
                 assert!(ui.get_dialog_title().is_empty());
                 ui.invoke_summary_closed(true);
                 assert!(!ui.get_summary_asking());
@@ -330,8 +343,10 @@ fn main() {
                 shot("summary");
                 ui.set_tab(0);
                 app.borrow_mut().open_summary();
-                assert_eq!(ui.get_summary_setting(), "A gothic land. [[Strahd]]"); // remembered
+                assert!(ui.get_summary_about().contains("A gothic land. [[Strahd]]"));
                 ui.invoke_summary_closed(false);
+                ui.invoke_restore_prompt();
+                assert!(!ui.get_prompt_changed() && ui.get_system_prompt().starts_with("You write the record"));
                 // Two sessions of this campaign now, one of them being recorded.
                 ui.invoke_open_cleanup();
                 assert_eq!(ui.get_cleanup_mode(), 0);
@@ -368,6 +383,30 @@ fn main() {
                 assert!(!ui.get_discord_locked()); // the app can take over from the bot
                 shot("crashed");
                 press(Key::Return.into());
+                // One page that exists and a new one. The third is left out.
+                ui.set_tab(1);
+                let session = app.borrow().current_folder().unwrap();
+                let suggest = |name: &str, text: &str| pnp_recorder::pages::Suggestion { name: name.into(), kind: "character".into(), text: text.into() };
+                pnp_recorder::pages::save(&session, &[suggest("Strahd", "Invited the group"), suggest("Ireena", "Is in danger"),
+                    suggest("Bat", "Flew by")]).unwrap();
+                ui.invoke_open_pages();
+                assert!(ui.get_pages_asking() && ui.get_pages_chosen() == 3);
+                assert_eq!(ui.get_pages().row_data(0).unwrap().about, "existing page");
+                shot("pages");
+                ui.invoke_page_toggled(2, false);
+                ui.invoke_page_edited(1, "Is in great danger".into());
+                assert_eq!(ui.get_pages_chosen(), 2);
+                ui.invoke_add_pages();
+                assert_eq!((ui.get_pages_asking(), ui.get_dialog_text().as_str()), (false, "Added to 2 pages."));
+                shot("pages-added");
+                press(Key::Return.into());
+                ui.invoke_open_pages(); // nothing is left, so this asks for more
+                assert_eq!(ui.get_dialog_title(), "Look for news about your pages?");
+                assert!(ui.get_dialog_text().contains("in this session: Strahd."), "{}", ui.get_dialog_text());
+                shot("ask-pages");
+                press(Key::Escape.into());
+                assert!(ui.get_dialog_title().is_empty());
+                ui.set_tab(0);
                 send(WindowEvent::CloseRequested);
             }
             15 => {

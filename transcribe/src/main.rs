@@ -4,6 +4,7 @@ use std::io::Write;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use pnp_recorder::pages;
 use pnp_recorder::service_key;
 use pnp_recorder::settings::Settings;
 use pnp_recorder::vault::{self, Key};
@@ -55,8 +56,12 @@ fn transcribe() -> Result<(), String> {
                 return Err(format!("There is no API key for {host} yet. Please enter one in the settings."));
             }
             if let Some(prompt) = &request.summary {
-                report(&Report::Progress { text: "Summarising".into(), done: -1.0 });
+                report(&Report::Progress { text: if request.pages { "Looking for news about your pages" } else { "Summarising" }.into(), done: -1.0 });
                 let text = chat::ask(url, model, key.as_deref(), prompt)?;
+                if request.pages {
+                    let suggestions = pages::parse(&text)?;
+                    return pages::save(&request.session, &suggestions).map_err(|e| format!("Can't save the suggestions: {e}"));
+                }
                 return summary::save(&request.session, &text).map_err(|e| format!("Can't save the summary: {e}"));
             }
             let client = Client::new(url, model, language, key).expect(&request.names);

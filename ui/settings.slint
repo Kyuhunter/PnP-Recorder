@@ -1,4 +1,4 @@
-import { Button, ComboBox, LineEdit, ListView, Palette, ScrollView } from "std-widgets.slint";
+import { Button, ComboBox, LineEdit, ListView, Palette, ScrollView, TextEdit } from "std-widgets.slint";
 import { Choice } from "choice.slint";
 
 component Heading inherits Text {
@@ -166,6 +166,10 @@ export component SettingsPage inherits ScrollView {
     callback save-key;
     callback summary-service-selected(int);
     callback save-summary-key;
+    in-out property <string> system-prompt;
+    in property <bool> prompt-changed;
+    callback prompt-edited(string);
+    callback restore-prompt;
 
     VerticalLayout {
         padding: 20px;
@@ -273,8 +277,14 @@ export component SettingsPage inherits ScrollView {
                     changed => { root.changed(); }
                     save-key => { root.save-summary-key(); }
                 }
+                HorizontalLayout {
+                    spacing: 10px;
+                    Text { horizontal-stretch: 1; text: "System prompt"; color: Palette.foreground; vertical-alignment: center; }
+                    Button { text: "Restore original"; enabled: root.prompt-changed; clicked => { root.restore-prompt(); } }
+                }
+                TextEdit { height: 170px; text <=> root.system-prompt; wrap: word-wrap; edited(text) => { root.prompt-edited(text); } }
                 Hint {
-                    text: "What the summary should contain is asked for each time, and remembered. API keys are kept in your password store.";
+                    text: "Tells the model how to write summaries, for all campaigns. What the summary should contain is asked for each time, and remembered. API keys are kept in your password store.";
                 }
             }
             Rectangle { horizontal-stretch: 0; }

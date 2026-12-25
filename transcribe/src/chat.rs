@@ -41,8 +41,8 @@ fn read(answer: &Value, prompt: &Prompt) -> Result<String, String> {
     };
     match answer["stop_reason"].as_str().or(choice["finish_reason"].as_str()) {
         Some("max_tokens" | "length" | "model_context_window_exceeded") =>
-            return Err("The model stopped before the summary was complete. Ask for a shorter one, or use another model.".into()),
-        Some("refusal" | "content_filter") => return Err("The model declined to summarise this session.".into()),
+            return Err("The model stopped before its text was complete. Ask for a shorter one, or use another model.".into()),
+        Some("refusal" | "content_filter") => return Err("The model declined to work on this session.".into()),
         _ => {}
     }
     // Some local servers silently drop what is too long for the model.

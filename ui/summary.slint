@@ -1,11 +1,11 @@
 import { Button, CheckBox, Palette, TextEdit } from "std-widgets.slint";
 
-component Label inherits Text {
+export component Label inherits Text {
     color: Palette.foreground;
     wrap: word-wrap;
 }
 
-component Window inherits Rectangle {
+export component Window inherits Rectangle {
     in property <string> title;
     in property <length> wide;
     callback closed;
@@ -38,7 +38,9 @@ component Window inherits Rectangle {
 export component SummaryDialog inherits Window {
     in property <string> how;
     in property <bool> here; // everything stays on this computer
-    in-out property <string> setting;
+    in property <string> campaign;
+    in property <string> about; // what is known about it
+    callback edit-campaign;
     in-out property <string> instructions;
     in-out property <bool> previous;
     in property <bool> has-previous;
@@ -50,17 +52,29 @@ export component SummaryDialog inherits Window {
     wide: 640px;
     closed => { root.done(false); }
     Label { text: root.how; font-weight: 700; }
-    Label {
-        text: "About the campaign, such as its setting" + (root.has-notes ? ". [[Page]] includes a page from your notes:" : ":");
+    HorizontalLayout {
+        spacing: 8px;
+        Label {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            vertical-alignment: center;
+            max-height: 60px;
+            overflow: elide;
+            text: (root.campaign == "" ? "No campaign" : root.campaign) + ": "
+                + (root.about == "" ? "nothing entered about its setting and characters yet" : root.about);
+        }
+        VerticalLayout {
+            alignment: center;
+            Button { text: "Edit campaign…"; clicked => { root.edit-campaign(); } }
+        }
     }
-    TextEdit { vertical-stretch: 1; min-height: 50px; preferred-height: 90px; text <=> root.setting; wrap: word-wrap; }
     Label { text: "What the summary should contain:"; }
-    TextEdit { vertical-stretch: 1; min-height: 50px; preferred-height: 120px; text <=> root.instructions; wrap: word-wrap; }
+    TextEdit { vertical-stretch: 1; min-height: 50px; preferred-height: 150px; text <=> root.instructions; wrap: word-wrap; }
     if root.has-previous: CheckBox { text: "Include the summary of the session before"; checked <=> root.previous; }
     Label {
         text: (root.here ? "Everything stays on this computer."
             : "The transcript, your notes for this session" + (root.has-notes ? ", the names of your pages" : "")
-                + " and the texts above are sent to this service, which may charge for it. Ask your players first.")
+                + " and what you see above are sent to this service, which may charge for it. Ask your players first.")
             + (root.replaces ? " The current summary will be replaced." : "");
     }
     HorizontalLayout {

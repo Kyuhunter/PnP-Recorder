@@ -32,9 +32,12 @@ pub struct Settings {
     pub transcribe: Choices,
     #[serde(default)]
     pub summary: summary::Choices,
-    /// What was said about each campaign, such as its setting. "" is for sessions without one.
+    /// What was said about each campaign. "" is for sessions without one.
     #[serde(default)]
-    pub campaign_texts: BTreeMap<String, String>,
+    pub campaign_about: BTreeMap<String, summary::About>,
+    /// Only the settings of campaigns, from before there was more to say.
+    #[serde(default, skip_serializing)]
+    campaign_texts: BTreeMap<String, String>,
     /// The folder for notes, if they are wanted.
     pub notes: Option<PathBuf>,
     #[serde(default)]
@@ -57,8 +60,15 @@ fn settings_path() -> PathBuf {
 
 impl Settings {
     pub fn load() -> Self {
-        fs::read(settings_path()).ok()
-            .and_then(|data| serde_json::from_slice(&data).ok()).unwrap_or_default()
+        fs::read(settings_path()).ok().and_then(|data| Self::read(&data)).unwrap_or_default()
+    }
+
+    pub fn read(data: &[u8]) -> Option<Self> {
+        let mut settings: Self = serde_json::from_slice(data).ok()?;
+        for (campaign, setting) in std::mem::take(&mut settings.campaign_texts) {
+            settings.campaign_about.entry(campaign).or_default().setting = setting;
+        }
+        Some(settings)
     }
 
     pub fn save(&self) -> std::io::Result<()> {

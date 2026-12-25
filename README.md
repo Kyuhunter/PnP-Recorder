@@ -123,9 +123,10 @@ continues where it stopped.
 Once a session has a transcript, open **Summary** on the Review tab and click **Summarise…**.
 You decide what the language model is told:
 
-- **About the campaign:** its setting, characters or anything else that helps. This is
-  remembered for each campaign. If you use notes, `[[Page]]` includes the text of a page.
+- **About the campaign:** its game system, setting and who plays whom. Enter this once for each
+  campaign with **Edit…** on the Record tab. If you use notes, `[[Page]]` includes the text of a page.
 - **What the summary should contain:** your instructions, remembered for all campaigns.
+- **The system prompt**, in the settings: how to write summaries in general.
 
 It also gets your notes and markers and, if you like, the summary of the session before. You
 can edit the result.
@@ -150,6 +151,16 @@ In the settings, choose a folder under **Notes in Obsidian**, preferably one of 
 - The names of your pages help the transcription to spell them right.
 - Transcripts stay in the session's folder. Notes are not encrypted.
 - Sessions without a campaign get no note.
+
+### Keeping pages up to date
+
+**Update pages…** next to a session's summary asks the model what is new about characters, places, factions,
+items and lore. It gets the text of the pages that came up in the session. You see every
+suggestion, can change it and choose what is added. Texts are only added at the end of a page, under a link to
+the session; nothing is changed or removed.
+
+To keep secrets from the service, give a page the property `private: true`, or put text between `%%`.
+This doesn't apply to pages that you include with `[[Page]]` yourself.
 
 ## Encryption
 

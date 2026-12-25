@@ -5,6 +5,7 @@ pub mod bot;
 pub mod capture;
 pub mod cleanup;
 pub mod flac;
+pub mod pages;
 pub mod pipewire;
 pub mod notebook;
 pub mod player;

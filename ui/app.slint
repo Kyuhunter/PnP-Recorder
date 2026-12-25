@@ -4,6 +4,7 @@ import { Choice } from "choice.slint";
 import { CleanupDialog } from "cleanup.slint";
 import { EncryptionDialog } from "encryption.slint";
 import { SettingsPage } from "settings.slint";
+import { CampaignDialog, PageItem, PagesDialog } from "campaign.slint";
 import { SummaryDialog } from "summary.slint";
 import { LineItem, TranscribeDialog, TranscriptView } from "transcribe.slint";
 export { LineItem }
@@ -151,7 +152,28 @@ export component AppWindow inherits Window {
     in-out property <string> summary-url;
     in-out property <string> summary-model;
     in-out property <string> summary-key;
-    in-out property <string> summary-setting;
+    in property <string> summary-campaign;
+    in property <string> summary-about;
+    in-out property <string> system-prompt;
+    in property <bool> prompt-changed;
+    callback prompt-edited(string);
+    callback restore-prompt;
+    in-out property <bool> campaign-asking;
+    in property <string> campaign-name;
+    in-out property <string> campaign-system;
+    in-out property <string> campaign-setting;
+    in-out property <string> campaign-characters;
+    callback edit-campaign; // the one that is recorded for
+    callback edit-session-campaign;
+    callback campaign-closed(bool);
+    in-out property <bool> pages-asking;
+    in property <[PageItem]> pages;
+    in property <int> pages-chosen;
+    callback open-pages;
+    callback page-toggled(int, bool);
+    callback page-edited(int, string);
+    callback ask-for-pages;
+    callback add-pages;
     in-out property <string> summary-instructions;
     in-out property <bool> summary-previous;
     in property <bool> summary-has-previous;
@@ -388,6 +410,10 @@ export component AppWindow inherits Window {
                         value <=> root.session-number;
                         edited => { root.number-edited(); }
                     }
+                    if root.campaign > 0: Button {
+                        text: "Edit…";
+                        clicked => { root.edit-campaign(); }
+                    }
                     if root.campaign > 0 && root.campaign-unused: Button {
                         text: "Remove";
                         enabled: !root.recording;
@@ -604,6 +630,10 @@ export component AppWindow inherits Window {
                 save-key => { root.save-service-key(); }
                 summary-service-selected(i) => { root.summary-service-selected(i); }
                 save-summary-key => { root.save-summary-key(); }
+                system-prompt <=> root.system-prompt;
+                prompt-changed: root.prompt-changed;
+                prompt-edited(text) => { root.prompt-edited(text); }
+                restore-prompt => { root.restore-prompt(); }
             }
 
             if root.tab == 1 && root.sessions.length == 0 && root.filter == 0: Text {
@@ -907,6 +937,11 @@ export component AppWindow inherits Window {
                                 Rectangle { horizontal-stretch: 1; }
                                 if root.panel == 0 && root.notes-has-note: Button { text: "Open in Obsidian"; clicked => { root.notes-open(); } }
                                 if root.panel == 1: Button { text: "Transcribe…"; enabled: !root.audio-gone; clicked => { root.open-transcribe(); } }
+                                if root.panel == 2 && root.notes-has-note: Button {
+                                    text: "Update pages…";
+                                    enabled: root.transcript.length > 0 || root.summary != "";
+                                    clicked => { root.open-pages(); }
+                                }
                                 if root.panel == 2: Button {
                                     text: "Summarise…";
                                     enabled: root.transcript.length > 0;
@@ -961,13 +996,33 @@ export component AppWindow inherits Window {
         how: root.summary-how;
         here: root.summary-url.starts-with("http://");
         change => { root.open-settings(); }
-        setting <=> root.summary-setting;
+        campaign: root.summary-campaign;
+        about: root.summary-about;
+        edit-campaign => { root.edit-session-campaign(); }
         instructions <=> root.summary-instructions;
         previous <=> root.summary-previous;
         has-previous: root.summary-has-previous;
         has-notes: root.notes-folder != "";
         replaces: root.summary != "";
         done(confirmed) => { root.summary-closed(confirmed); keys.focus(); }
+    }
+
+    if root.campaign-asking: CampaignDialog {
+        name: root.campaign-name;
+        system <=> root.campaign-system;
+        setting <=> root.campaign-setting;
+        characters <=> root.campaign-characters;
+        has-notes: root.notes-folder != "";
+        done(confirmed) => { root.campaign-closed(confirmed); keys.focus(); }
+    }
+    if root.pages-asking: PagesDialog {
+        pages: root.pages;
+        chosen: root.pages-chosen;
+        toggled(i, on) => { root.page-toggled(i, on); }
+        edited(i, text) => { root.page-edited(i, text); }
+        again => { root.pages-asking = false; root.ask-for-pages(); }
+        add => { root.add-pages(); keys.focus(); }
+        closed => { root.pages-asking = false; keys.focus(); }
     }
 
     if root.bot-asking: BotDialog {

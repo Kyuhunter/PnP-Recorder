@@ -3,7 +3,9 @@
 use std::fs;
 use std::path::PathBuf;
 
-use pnp_recorder::notebook::{Mode, Outcome, address, file_name, find, names, with_pages, write_session};
+use pnp_recorder::pages::{self, Suggestion};
+use pnp_recorder::settings::Settings;
+use pnp_recorder::notebook::{Mode, Outcome, address, file_name, find, mentioned, names, with_pages, write_session};
 use pnp_recorder::session::{Campaign, Session, Track};
 use pnp_recorder::summary::{Material, prompt};
 use pnp_recorder::transcript::Line;
@@ -110,7 +112,7 @@ fn pages_give_names_and_material() {
     let line = |speaker: &str, text: &str| Line { start: 0.0, end: 1.0, speaker: speaker.into(), track: String::new(), text: text.into() };
     let lines = [line("Thorin", "Hello."), line("Thorin", "Who is there?"), line("Ana", "Me.")];
     let pages = names(&root, "Curse: Strahd");
-    let material = Material { session: &first, lines: &lines, instructions: "Rhyme", setting: "Gothic", previous: "", pages: Some(&pages) };
+    let material = Material { system: "", session: &first, lines: &lines, instructions: "Rhyme", setting: "Gothic", previous: "", pages: Some(&pages) };
     let asked = prompt(&material);
     assert!(asked.system.contains("[[Name]]") && asked.user.starts_with("<instructions>\nRhyme\n"), "{asked:?}");
     for part in ["<campaign>\nGothic\n", "<existing_pages>\nIreena\n", "<notes_taken>\nBring dice\n",
@@ -127,4 +129,47 @@ fn names_of_files_work_as_links() {
     assert_eq!(file_name("../a/b [c]|d"), "ab cd");
     assert_eq!(file_name(" .. "), "Untitled");
     assert_eq!(address("/a b/ö.md".as_ref()), "obsidian://open?path=%2Fa%20b%2F%C3%B6.md");
+}
+
+#[test]
+fn pages_only_grow() {
+    let (root, first, _) = setup("grow");
+    write_session(&root, &first, "They met.", Mode::Update).unwrap();
+    let folder = root.join("Curse Strahd");
+    fs::create_dir_all(folder.join("People")).unwrap();
+    let ireena = "---\ntype: npc\n---\nA noble %%secretly a queen%% of Barovia";
+    fs::write(folder.join("People/Ireena.md"), ireena).unwrap();
+    fs::write(folder.join("Villain.md"), "---\nprivate: true\n---\nIs Ben's father").unwrap();
+    fs::write(folder.join("Ire.md"), "Anger").unwrap();
+    let found = mentioned(&root, "Curse: Strahd", "IREENAs brother saw the villain, not Curse Strahd");
+    assert_eq!(found.iter().map(|page| page.name.as_str()).collect::<Vec<_>>(), ["Ireena"]);
+    assert!(found[0].text.contains("A noble  of Barovia") && !found[0].text.contains("queen"), "{found:?}");
+
+    let suggestions = pages::parse("Sure!\n```json\n{\"pages\": [{\"name\": \"[[ireena]]\", \"kind\": \"character\", \"text\": \"Fled.\"},
+        {\"name\": \"../Vallaki\", \"kind\": \"place\\nx: y\", \"text\": \"A town.\"}, {\"name\": \"Curse: Strahd\", \"text\": \"Hm\"},
+        {\"name\": \"Ireena\", \"text\": \"Hid.\"}, {\"name\": \"Empty\", \"text\": \" \"}]}\n```").unwrap();
+    assert_eq!(suggestions.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["ireena", "Vallaki", "Curse Strahd"]);
+    let campaign = fs::read_to_string(folder.join("Curse Strahd.md")).unwrap();
+    assert_eq!(pages::add(&root, &first, &suggestions).unwrap(), 2); // not the app's own page
+    assert_eq!(pages::add(&root, &first, &suggestions).unwrap(), 0); // and nothing twice
+    assert_eq!(fs::read_to_string(folder.join("Curse Strahd.md")).unwrap(), campaign);
+    let note = format!("## [[Curse Strahd 9 - {}]]", &first.created[..10]);
+    assert_eq!(fs::read_to_string(folder.join("People/Ireena.md")).unwrap(), format!("{ireena}\n\n{note}\n\nFled.\n\nHid.\n"));
+    assert_eq!(fs::read_to_string(folder.join("Vallaki.md")).unwrap(), format!("---\ntype: placex y\n---\n\n{note}\n\nA town.\n"));
+
+    assert!(pages::parse("I can't do that").is_err() && pages::parse("} {").is_err());
+    assert_eq!(pages::parse("{\"pages\": []}").unwrap(), Vec::<Suggestion>::new());
+    let gone = root.join("gone");
+    assert!(pages::add(&gone, &first, &suggestions).is_err() && !gone.exists());
+}
+
+#[test]
+fn campaigns_keep_what_was_said_before() {
+    let settings = Settings::read(br#"{"campaign_texts": {"Curse": "Gothic", "": "One-shots"}}"#).unwrap();
+    assert_eq!(settings.campaign_about["Curse"].setting, "Gothic");
+    let saved = serde_json::to_vec(&settings).unwrap();
+    let mut settings = Settings::read(&saved).unwrap();
+    assert_eq!(settings.campaign_about[""].text(), "Setting:\nOne-shots");
+    settings.campaign_about.get_mut("").unwrap().characters = "Ana leads".into();
+    assert_eq!(settings.campaign_about[""].text(), "Setting:\nOne-shots\n\nWho plays whom:\nAna leads");
 }

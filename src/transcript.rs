@@ -155,6 +155,9 @@ pub struct Request {
     /// Get an answer to this and save it as the summary, instead of transcribing.
     #[serde(default)]
     pub summary: Option<Prompt>,
+    /// Save the answer as suggestions for pages instead.
+    #[serde(default)]
+    pub pages: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -172,6 +175,7 @@ pub enum Report {
 pub struct Job {
     pub session: PathBuf,
     pub summary: bool,
+    pub pages: bool,
     _child: Running,
     reports: Receiver<Report>,
 }
@@ -205,7 +209,7 @@ impl Job {
             }
             let _ = sender.send(Report::Failed { text: "The program stopped unexpectedly.".into() });
         });
-        Ok(Self { session: request.session.clone(), summary: request.summary.is_some(), _child: child, reports })
+        Ok(Self { session: request.session.clone(), summary: request.summary.is_some(), pages: request.pages, _child: child, reports })
     }
 
     pub fn next(&self) -> Option<Report> {

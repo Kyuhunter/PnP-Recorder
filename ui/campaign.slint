@@ -1,0 +1,88 @@
+import { Button, CheckBox, LineEdit, Palette, ScrollView, TextEdit } from "std-widgets.slint";
+import { Label, Window } from "summary.slint";
+
+// What a language model should know about a campaign.
+export component CampaignDialog inherits Window {
+    in property <string> name;
+    in-out property <string> system;
+    in-out property <string> setting;
+    in-out property <string> characters;
+    in property <bool> has-notes;
+    callback done(bool);
+    title: root.name == "" ? "Sessions without a campaign" : root.name;
+    wide: 640px;
+    closed => { root.done(false); }
+    Label { text: "Summaries and page suggestions use this, so that they fit your campaign. Everything is optional."; }
+    Label { text: "Game system:"; font-weight: 700; }
+    LineEdit { text <=> root.system; placeholder-text: "Such as D&D 5e or Das Schwarze Auge"; }
+    Label { text: "Setting:"; font-weight: 700; }
+    TextEdit {
+        vertical-stretch: 1;
+        min-height: 60px;
+        preferred-height: 150px;
+        text <=> root.setting;
+        wrap: word-wrap;
+        placeholder-text: "The world, its tone, and what has happened so far";
+    }
+    Label { text: "Who plays whom:"; font-weight: 700; }
+    TextEdit {
+        vertical-stretch: 1;
+        min-height: 60px;
+        preferred-height: 100px;
+        text <=> root.characters;
+        wrap: word-wrap;
+        placeholder-text: "Ana is the game master\nBen plays Thorin, a dwarf cleric (he/him)";
+    }
+    if root.has-notes: Label { text: "[[Page]] includes the text of a page from your notes."; opacity: 0.7; }
+    HorizontalLayout {
+        alignment: end;
+        spacing: 8px;
+        Button { text: "Save"; primary: true; clicked => { root.done(true); } }
+        Button { text: "Cancel"; clicked => { root.done(false); } }
+    }
+}
+
+export struct PageItem { name: string, about: string, text: string, chosen: bool }
+
+// Lets people decide what is added to their pages.
+export component PagesDialog inherits Window {
+    in property <[PageItem]> pages;
+    in property <int> chosen;
+    callback toggled(int, bool);
+    callback edited(int, string);
+    callback again;
+    callback add;
+    title: "Update your pages";
+    wide: 760px;
+    Label {
+        text: root.pages.length == 0 ? "The model found nothing to add."
+            : "Ticked texts are added at the end of their page, under a link to this session. Nothing on your pages is changed or removed. Check them first: the model can get things wrong.";
+    }
+    if root.pages.length > 0: ScrollView {
+        vertical-stretch: 1;
+        min-height: 100px;
+        preferred-height: root.pages.length * 134px;
+        VerticalLayout {
+            padding-right: 14px;
+            spacing: 10px;
+            alignment: start;
+            for page[i] in root.pages: VerticalLayout {
+                spacing: 4px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    CheckBox { text: page.name; checked: page.chosen; toggled => { root.toggled(i, self.checked); } }
+                    Label { text: page.about; opacity: 0.7; vertical-alignment: center; }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                TextEdit { height: 88px; text: page.text; wrap: word-wrap; edited(text) => { root.edited(i, text); } }
+            }
+        }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        Button { text: "Ask again…"; clicked => { root.again(); } }
+        Rectangle { horizontal-stretch: 1; }
+        Button { text: "Add " + root.chosen + " to pages"; primary: true; enabled: root.chosen > 0; clicked => { root.add(); } }
+        Button { text: "Close"; clicked => { root.closed(); } }
+    }
+}

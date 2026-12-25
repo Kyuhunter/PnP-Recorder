@@ -10,6 +10,8 @@ request = json.loads(sys.stdin.readline())
 if request["summary"]:
     asked = request["summary"]["user"]
     assert request["engine"] == {"online": {"url": "https://api.anthropic.com/v1", "model": "claude-sonnet-5-6"}}
+    assert request["summary"]["system"].startswith("Write like a bard.\nEverything inside tags"), request
+    assert "Ana is the game master" in asked and not request["pages"], request
     assert "A gothic land" in asked and "Counts are vampires" in asked, asked
     assert "Thorin: 0: You enter" in asked and "<existing_pages>\nStrahd\n" in asked, asked
     print(json.dumps({"report": "progress", "text": "Summarising", "done": -1.0}), flush=True)
