@@ -18,6 +18,8 @@ Written in Rust and light on memory: about 25 MB while recording two sources.
 - Organise sessions into campaigns. They are named and numbered for you, like
   `Curse of Strahd #12 - 2026-12-24`.
 - Press Ctrl+M to mark a moment.
+- Get a warning, also on the desktop, if a source stays silent or a device is unplugged while recording.
+  Choose the time in the settings, or turn it off. "Silent" means no sound at all, not just nobody talking.
 
 - Let old audio be deleted automatically: after some days, or when a campaign has more
   than a number of sessions. Notes and transcripts stay, and the audio goes to the trash.
@@ -32,6 +34,8 @@ Written in Rust and light on memory: about 25 MB while recording two sources.
   follow, and new sessions use the name you gave last, first of all in the same campaign.
 - Export the mix as MP3, Opus or FLAC.
 - Turn a session into text, with a model on your computer or an online service.
+- Let the app transcribe, summarise and look for page updates by itself after each recording. This is off until
+  you turn it on in the settings. If you close the app, it goes on when you open it again.
 
 ## Requirements
 

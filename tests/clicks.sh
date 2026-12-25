@@ -35,13 +35,15 @@ else:
         sys.exit(f'[ERROR] 2026/12/24 12:00:00 "{sys.argv[3]}" isn\'t an item. Specify the item with its UUID, name, or domain.')
     print(json.dumps(found[0]))
 PY
-chmod +x "$work/bin/pw-play" "$work/bin/gio" "$work/bin/secret-tool" "$work/bin/op"
-printf '{"library": "%s", "sources": [["app:discord", "Discord"]]}' "$work/library" \
+printf '#!/bin/sh\necho "$*" >> "%s/notified"\n' "$work" > "$work/bin/notify-send"
+chmod +x "$work/bin/notify-send" "$work/bin/pw-play" "$work/bin/gio" "$work/bin/secret-tool" "$work/bin/op"
+printf '{"library": "%s", "silence": 2, "sources": [["app:discord", "Discord"]]}' "$work/library" \
     > "$work/config/pnp-recorder/settings.json"
 export PNP_BOT="$PWD/tests/fake-bot.py" PNP_TRANSCRIBE="$PWD/tests/fake-transcribe.py"
 export XDG_CONFIG_HOME="$work/config" E2E_TONE="$work/tone.wav" E2E_SHOTS="$work"
-cargo build -q --profile quick --example clicks
+cargo build -q --profile quick --example clicks --example resume
 PATH="$work/bin:$PATH" timeout 40 target/quick/examples/clicks
+PATH="$work/bin:$PATH" E2E_RESUMED=1 timeout 20 target/quick/examples/resume
 python3 - "$work/library" <<'PY'
 import glob, json, sys
 sessions = [json.load(open(p)) for p in sorted(glob.glob(sys.argv[1] + "/*/session.json"))]
@@ -77,5 +79,8 @@ pages = sys.argv[1] + "/../notes/Curse of Strahd/"
 strahd, ireena = open(pages + "Strahd.md").read(), open(pages + "Ireena.md").read()
 assert strahd.startswith("Counts are vampires\n\n## [[Curse of Strahd 7 - ") and strahd.endswith("]]\n\nInvited the group\n"), strahd
 assert "type: character" in ireena and "Is in great danger" in ireena and files(pages + "Bat*") == [], ireena
+notified = open(sys.argv[1] + "/../notified").read()
+assert "zz-last has been silent for 2 seconds." in notified, notified
+assert "The bot stopped unexpectedly." in notified and "suggestions for your pages." in notified, notified
 print("click check passed")
 PY

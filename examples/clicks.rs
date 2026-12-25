@@ -281,7 +281,7 @@ fn main() {
                 assert_eq!(ui.get_summary_models().row_count(), 0); // a model is entered there
                 ui.invoke_open_settings();
                 shot("models-top");
-                send(WindowEvent::PointerScrolled { position: slint::LogicalPosition::new(900.0, 400.0), delta_x: 0.0, delta_y: -300.0 });
+                send(WindowEvent::PointerScrolled { position: slint::LogicalPosition::new(900.0, 400.0), delta_x: 0.0, delta_y: -530.0 });
                 shot("models");
                 click(400.0, 439.0); // one of them
                 assert!(ui.get_online_model().starts_with("whisper-"), "{}", ui.get_online_model());
@@ -477,12 +477,25 @@ fn main() {
                 shot("ask-pages");
                 press(Key::Escape.into());
                 assert!(ui.get_dialog_title().is_empty());
+                ui.set_after_transcribe(true);
+                ui.set_after_summarize(true);
+                ui.set_after_pages(true);
+                ui.invoke_after_changed();
+                ui.set_tab(2);
+                shot("after");
                 ui.set_tab(0);
+                assert_eq!(ui.get_warning(), "");
+                players.clear();
+            }
+            15..=17 => {}
+            18 => {
+                assert_eq!(ui.get_warning(), "zz-last has been silent for 2 seconds.");
+                shot("silent");
+                assert_eq!(ui.get_session_number(), 8); // the one being recorded, although #77 exists
                 send(WindowEvent::CloseRequested);
             }
-            15 => {
+            19 => {
                 println!("quitting while recording");
-                players.clear();
                 press(Key::Return.into());
             }
             _ => panic!("the app did not quit"),

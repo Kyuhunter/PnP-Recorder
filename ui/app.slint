@@ -161,6 +161,13 @@ export component AppWindow inherits Window {
     callback prompt-edited(string);
     callback restore-prompt;
     in-out property <bool> campaign-asking;
+    in property <string> warning; // while recording
+    in-out property <int> silence;
+    callback silence-selected(int);
+    in-out property <bool> after-transcribe;
+    in-out property <bool> after-summarize;
+    in-out property <bool> after-pages;
+    callback after-changed;
     in property <string> campaign-name;
     in-out property <string> campaign-new-name;
     in-out property <bool> move-asking;
@@ -419,6 +426,17 @@ export component AppWindow inherits Window {
                 }
             }
             Rectangle { height: 1px; background: Palette.border; }
+            if root.warning != "": Rectangle {
+                background: #a32a2e;
+                accessible-role: text;
+                accessible-label: root.warning;
+                VerticalLayout {
+                    padding: 8px;
+                    padding-left: 20px;
+                    padding-right: 20px;
+                    Text { text: root.warning; color: white; font-weight: 600; wrap: word-wrap; }
+                }
+            }
 
             if root.tab == 0: VerticalLayout {
                 padding: 20px;
@@ -644,6 +662,12 @@ export component AppWindow inherits Window {
                 folder: root.folder;
                 encryption: root.encryption-on;
                 deletion: root.cleanup-summary;
+                silence <=> root.silence;
+                silence-selected(i) => { root.silence-selected(i); }
+                after-transcribe <=> root.after-transcribe;
+                after-summarize <=> root.after-summarize;
+                after-pages <=> root.after-pages;
+                after-changed => { root.after-changed(); }
                 bot: root.bot-status != "" ? root.bot-status : "Token, servers and invitation";
                 notes-folder: root.notes-folder;
                 notes-suggestion: root.notes-suggestion;

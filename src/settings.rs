@@ -4,9 +4,11 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use crate::after::After;
 use crate::cleanup::Rule;
 use crate::pipewire::command;
 use crate::summary;
@@ -45,6 +47,13 @@ pub struct Settings {
     /// When to delete old audio.
     #[serde(default)]
     pub cleanup: Rule,
+    /// Warn when a source is silent for this many seconds, or never if 0. None is the default.
+    pub silence: Option<u32>,
+    /// What to do after a recording, and the sessions where that isn't finished.
+    #[serde(default)]
+    pub after: After,
+    #[serde(default)]
+    pub unfinished: Vec<PathBuf>,
     /// Selected sources as (key, name). None until the first choice is made.
     pub sources: Option<Vec<(String, String)>>,
 }
@@ -69,6 +78,12 @@ impl Settings {
             settings.campaign_about.entry(campaign).or_default().setting = setting;
         }
         Some(settings)
+    }
+
+    /// How long a source may be silent, if there should be a warning.
+    pub fn silence(&self) -> Option<Duration> {
+        let seconds = self.silence.unwrap_or(300);
+        (seconds > 0).then(|| Duration::from_secs(seconds.into()))
     }
 
     pub fn save(&self) -> std::io::Result<()> {

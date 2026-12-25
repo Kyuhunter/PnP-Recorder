@@ -23,6 +23,8 @@ use crate::notebook::{self, Mode as NoteMode, Outcome};
 use crate::pages;
 use crate::ask::{self, Exchange, Question};
 use crate::service_key;
+use crate::after::{After, Step};
+use crate::watch::{self, State, Watch};
 use crate::summary;
 use crate::vault::{self, Conversion, Encryption, Key, Store};
 use crate::waveform::{COLORS, LANE_HEIGHT, View, loudness};
@@ -35,11 +37,15 @@ const LANGUAGES: [(&str, &str); 13] = [("", "Detect automatically"), ("en", "Eng
     ("fr", "French"), ("es", "Spanish"), ("it", "Italian"), ("pt", "Portuguese"), ("nl", "Dutch"),
     ("pl", "Polish"), ("sv", "Swedish"), ("cs", "Czech"), ("uk", "Ukrainian"), ("ja", "Japanese")];
 const TICK: Duration = Duration::from_millis(50);
+/// After how many seconds of silence to warn, as offered in the settings. 0 is never.
+const SILENCES: [u32; 5] = [0, 60, 120, 300, 600];
 
 struct Row {
     source: Source,
     capture: Option<Capture>,
     shown_level: f32,
+    /// Whether it was more than silent since the last look.
+    heard: bool,
 }
 
 /// Someone the bot hears.
@@ -64,6 +70,8 @@ struct BotState {
     /// Whether it failed during the current recording.
     failed: bool,
     players: Vec<Voice>,
+    /// Whether someone was heard since the last look.
+    heard: bool,
     /// The answer about the bot's account, and whether a new token was given.
     checking: Option<(Receiver<Setup>, bool)>,
     /// Whether the bot was just chosen by hand, so that it's fine to ask for things.
@@ -145,6 +153,10 @@ pub struct App {
     asked: BTreeMap<String, Vec<(Exchange, String)>>,
     /// The line of the transcript that is being corrected.
     correcting: Option<usize>,
+    /// What was started last without being asked.
+    last_step: Option<(PathBuf, Step)>,
+    /// Looks for silent sources while recording.
+    watch: Watch,
     /// The question that is being answered.
     asking: Option<(String, Job)>,
     /// The last problem with writing notes, to report it only once.
@@ -202,6 +214,8 @@ impl App {
             asked_campaign: None,
             asked: BTreeMap::new(),
             asking: None,
+            last_step: None,
+            watch: Watch::default(),
             correcting: None,
             notes_error: String::new(),
             keys: channel(),
@@ -249,6 +263,11 @@ impl App {
         app.show_notes_folder();
         app.show_services();
         app.show_prompt();
+        let silence = app.settings.silence().map_or(0, |limit| limit.as_secs() as u32);
+        window.set_silence(SILENCES.iter().position(|s| *s == silence).map_or(-1, |i| i as i32));
+        window.set_after_transcribe(app.settings.after.transcribe);
+        window.set_after_summarize(app.settings.after.summarize);
+        window.set_after_pages(app.settings.after.pages);
         let encryption = app.settings.encryption.clone();
         thread::spawn(move || encryption.prepare()); // may ask to unlock the password store
         app.clean_up();
@@ -268,7 +287,7 @@ impl App {
     fn add_row(&mut self, source: Source) {
         if !self.rows.iter().any(|row| row.source.key == source.key) {
             let index = self.rows.partition_point(|row| row.source.kind <= source.kind);
-            self.rows.insert(index, Row { source, capture: None, shown_level: 0.0 });
+            self.rows.insert(index, Row { source, capture: None, shown_level: 0.0, heard: false });
         }
     }
 
@@ -354,6 +373,7 @@ impl App {
                 Some(_) => "starting…",
             };
             let peak = row.capture.as_ref().map_or(0.0, Capture::take_level);
+            row.heard |= peak > watch::SILENCE;
             row.shown_level = loudness(peak).max(row.shown_level - 0.05);
             let item = SourceItem {
                 heading: heading.into(),
@@ -603,6 +623,7 @@ impl App {
                 self.bot.players.push(Voice { name: shown, own, peak: 0.0, shown_level: 0.0 });
             }
             Report::Levels { levels } => {
+                self.bot.heard |= levels.iter().any(|level| *level > watch::SILENCE);
                 // After a restart of the bot, its new tracks are the last ones.
                 let first = self.bot.players.len().saturating_sub(levels.len());
                 for (player, level) in self.bot.players[first..].iter_mut().zip(levels) {
@@ -648,6 +669,7 @@ impl App {
         self.bot.status = "not recording".into();
         if !self.bot.failed {
             self.bot.failed = true;
+            self.warn("The Discord bot stopped recording", text);
             self.message("The Discord bot stopped recording", &format!("{text}\n\nTo keep recording the other players, \
                 choose \"Everyone on one track\" under Discord. Everything recorded so far is kept."));
         }
@@ -707,7 +729,8 @@ impl App {
         self.show_asked();
         window.set_filter(index(&self.filter));
         let latest = self.settings.campaign.as_ref().and_then(|name| self.campaigns.get(name));
-        window.set_session_number(latest.map_or(1, |number| *number as i32 + 1));
+        let current = self.recording.as_ref().and_then(|r| r.session.campaign.as_ref()).map(|c| c.number as i32);
+        window.set_session_number(current.unwrap_or_else(|| latest.map_or(1, |number| *number as i32 + 1)));
         window.set_campaign_unused(latest == Some(&0));
         self.show_default_title();
         self.show_bot_channels();
@@ -970,7 +993,12 @@ impl App {
         match result {
             Ok(recording) => {
                 self.recording = Some(recording);
+                if self.job.as_ref().is_some_and(|job| !job.summary && self.is_unfinished(&job.session)) {
+                    self.cancel_transcribe(); // goes on from there after this recording
+                    self.last_step = None;
+                }
                 self.reported.clear();
+                self.watch = Watch::default();
                 (self.bot.asked, self.bot.failed) = (false, false);
                 self.bot.players.clear();
                 self.follow_bot();
@@ -1011,6 +1039,10 @@ impl App {
         }
         self.info_due = Instant::now();
         self.show_sources();
+        if self.settings.after.transcribe && !session.tracks.is_empty() {
+            self.settings.unfinished.push(session.folder.clone());
+            self.save_settings();
+        }
         self.clean_up();
         self.reload(Some(&session.folder));
         self.update_note(&session.folder, NoteMode::Update);
@@ -1280,7 +1312,7 @@ impl App {
     /// The summary of the session before in the same campaign.
     fn previous_summary(&self, session: &Session) -> String {
         let Some(campaign) = &session.campaign else { return String::new() };
-        self.sessions.iter() // latest first
+        Session::list(&self.library).iter() // latest first
             .filter(|s| s.created < session.created && s.campaign.as_ref().is_some_and(|c| c.name == campaign.name))
             .map(|s| summary::load(&s.folder)).find(|text| !text.trim().is_empty()).unwrap_or_default()
     }
@@ -1329,24 +1361,35 @@ impl App {
         }
         self.save_now();
         let Some(session) = self.current.and_then(|i| self.sessions.get(i)).cloned() else { return };
-        let campaign = Self::campaign_name(&session);
-        let text = self.settings.campaign_about.get(campaign).map_or(String::new(), summary::About::text);
-        let root = self.settings.notes.as_deref().filter(|_| !campaign.is_empty());
-        let setting = match notebook::with_pages(&text, root, campaign) {
-            Ok(setting) => setting,
-            Err(error) => return self.message("Can't include a page", &error), // the dialog stays open
+        let before = std::mem::replace(&mut self.settings.summary, choices);
+        let request = match self.summary_request(&session) {
+            Ok(request) => request,
+            Err(error) => {
+                self.settings.summary = before;
+                return self.message("Can't include a page", &error); // the dialog stays open
+            }
         };
-        let pages = root.map(|root| notebook::names(root, campaign));
-        let previous = if choices.previous { self.previous_summary(&session) } else { String::new() };
-        let lines = Transcript::load(&session.folder).unwrap_or_default().lines;
-        let prompt = summary::prompt(&summary::Material { system: &choices.system, session: &session, lines: &lines,
-            instructions: &choices.instructions, setting: &setting, previous: &previous, pages: pages.as_deref() });
-        let request = Request { session: session.folder.clone(), engine: choices.engine(), language: String::new(),
-            audio_keys: Vec::new(), names: Vec::new(), summary: Some(prompt), pages: false, question: None };
         window.set_summary_asking(false);
-        self.settings.summary = choices;
         self.save_settings();
         self.start_summary(&request);
+    }
+
+    fn summary_request(&self, session: &Session) -> Result<Request, String> {
+        let choices = &self.settings.summary;
+        if choices.model.is_empty() || transcript::allowed_host(&choices.url).is_none() {
+            return Err("Summaries need a service and a model. Choose them in the settings.".into());
+        }
+        let campaign = Self::campaign_name(session);
+        let text = self.settings.campaign_about.get(campaign).map_or(String::new(), summary::About::text);
+        let root = self.settings.notes.as_deref().filter(|_| !campaign.is_empty());
+        let setting = notebook::with_pages(&text, root, campaign)?;
+        let pages = root.map(|root| notebook::names(root, campaign));
+        let previous = if choices.previous { self.previous_summary(session) } else { String::new() };
+        let lines = Transcript::load(&session.folder).unwrap_or_default().lines;
+        let prompt = summary::prompt(&summary::Material { system: &choices.system, session, lines: &lines,
+            instructions: &choices.instructions, setting: &setting, previous: &previous, pages: pages.as_deref() });
+        Ok(Request { session: session.folder.clone(), engine: choices.engine(), language: String::new(),
+            audio_keys: Vec::new(), names: Vec::new(), summary: Some(prompt), pages: false, question: None })
     }
 
     fn start_summary(&mut self, request: &Request) {
@@ -1506,19 +1549,34 @@ impl App {
     pub fn ask_for_pages(&mut self) {
         self.save_now();
         let Some(session) = self.current.and_then(|i| self.sessions.get(i)) else { return };
-        let (Some(root), campaign, choices) = (&self.settings.notes, Self::campaign_name(session), &self.settings.summary)
-            else { return };
+        if self.settings.notes.is_none() {
+            return;
+        }
         if self.job.is_some() {
             return self.message("Already busy", "Please wait for the other transcript or summary, or cancel it first.");
         }
-        let Some(host) = transcript::allowed_host(&choices.url).filter(|_| !choices.model.is_empty()) else {
-            return self.message("Please check the service", "This needs a service and a model. Choose them in the settings.");
+        let (request, list) = match self.pages_request(session) {
+            Ok(request) => request,
+            Err(error) => return self.message("Can't look for news", &error),
         };
+        let choices = &self.settings.summary;
+        let host = transcript::allowed_host(&choices.url).unwrap_or_default();
+        let text = format!("{} ({host}) gets the transcript, the summary, your notes for this session, what you entered about the campaign, the names of \
+            your pages, and the text of the pages that came up in this session: {}.\n\nPages with the property \
+            “private: true” and text between %% are left out. You decide afterwards what is added.",
+            choices.model, if list.is_empty() { "none yet" } else { &list });
+        self.ask("Look for news about your pages?", &text, "Send", Dialog::Pages(request));
+    }
+
+    /// Ask for suggestions. Also returns the names of the pages that are sent.
+    fn pages_request(&self, session: &Session) -> Result<(Request, String), String> {
+        let (campaign, choices) = (Self::campaign_name(session), &self.settings.summary);
+        let root = self.settings.notes.as_ref().ok_or("There is no folder for notes.")?;
+        if choices.model.is_empty() || transcript::allowed_host(&choices.url).is_none() {
+            return Err("This needs a service and a model. Choose them in the settings.".into());
+        }
         let about = self.settings.campaign_about.get(campaign).map_or(String::new(), summary::About::text);
-        let setting = match notebook::with_pages(&about, Some(root), campaign) {
-            Ok(setting) => setting,
-            Err(error) => return self.message("Can't include a page", &error),
-        };
+        let setting = notebook::with_pages(&about, Some(root), campaign)?;
         let (names, summary) = (notebook::names(root, campaign), summary::load(&session.folder));
         let lines = Transcript::load(&session.folder).unwrap_or_default().lines;
         let material = summary::Material { system: "", session, lines: &lines, instructions: "", setting: &setting,
@@ -1530,11 +1588,7 @@ impl App {
         let request = Request { session: session.folder.clone(), engine: choices.engine(), language: String::new(),
             audio_keys: Vec::new(), names: Vec::new(), summary: Some(pages::prompt(&material, &summary, &found)), pages: true, question: None };
         let list = found.iter().map(|page| page.name.as_str()).collect::<Vec<_>>().join(", ");
-        let text = format!("{} ({host}) gets the transcript, the summary, your notes for this session, what you entered about the campaign, the names of \
-            your pages, and the text of the pages that came up in this session: {}.\n\nPages with the property \
-            “private: true” and text between %% are left out. You decide afterwards what is added.",
-            choices.model, if list.is_empty() { "none yet" } else { &list });
-        self.ask("Look for news about your pages?", &text, "Send", Dialog::Pages(request));
+        Ok((request, list))
     }
 
     pub fn page_toggled(&mut self, index: usize, on: bool) {
@@ -1759,19 +1813,8 @@ impl App {
             return;
         }
         self.save_now(); // the transcription reads which tracks are muted
-        let choices = &self.settings.transcribe;
         let Some(session) = self.current.and_then(|i| self.sessions.get(i)) else { return };
-        let mut names: Vec<String> = session.people().into_iter().map(Into::into).collect();
-        if let Some(about) = self.settings.campaign_about.get(Self::campaign_name(session)) {
-            let known: Vec<_> = about.names().into_iter().filter(|name| !names.contains(name)).collect();
-            names.extend(known);
-        }
-        if let (Some(root), Some(campaign)) = (&self.settings.notes, &session.campaign) {
-            names.extend(notebook::names(root, &campaign.name));
-        }
-        let request = Request { session: session.folder.clone(), engine: choices.engine(),
-            language: choices.language.clone(), audio_keys: vault::known_keys(), summary: None, names, pages: false, question: None };
-        match Job::start(&request) {
+        match Job::start(&self.transcribe_request(session)) {
             Ok(job) => {
                 self.job = Some(job);
                 window.set_panel(1);
@@ -1780,6 +1823,20 @@ impl App {
             }
             Err(error) => self.message("Can't transcribe", &format!("pnp-transcribe could not be started: {error}")),
         }
+    }
+
+    fn transcribe_request(&self, session: &Session) -> Request {
+        let choices = &self.settings.transcribe;
+        let mut names: Vec<String> = session.people().into_iter().map(Into::into).collect();
+        if let Some(about) = self.settings.campaign_about.get(Self::campaign_name(session)) {
+            let known: Vec<_> = about.names().into_iter().filter(|name| !names.contains(name)).collect();
+            names.extend(known);
+        }
+        if let (Some(root), Some(campaign)) = (&self.settings.notes, &session.campaign) {
+            names.extend(notebook::names(root, &campaign.name));
+        }
+        Request { session: session.folder.clone(), engine: choices.engine(), language: choices.language.clone(),
+            audio_keys: vault::known_keys(), summary: None, names, pages: false, question: None }
     }
 
     pub fn cancel_transcribe(&mut self) {
@@ -1806,6 +1863,9 @@ impl App {
                 transcript::Report::Finished if self.job.as_ref().is_some_and(|job| job.pages) => {
                     let folder = self.job.as_ref().unwrap().session.clone();
                     self.cancel_transcribe();
+                    if self.is_unfinished(&folder) {
+                        continue; // there is a notification once everything is done
+                    }
                     let here = self.current.and_then(|i| self.sessions.get(i)).is_some_and(|s| s.folder == folder);
                     if here && self.window().get_tab() == 1 && self.dialogs.is_empty() && !self.is_asking() {
                         self.open_pages();
@@ -1835,8 +1895,12 @@ impl App {
                 transcript::Report::Failed { text } => {
                     let what = if self.job.as_ref().is_some_and(|job| job.pages) { "search for page news" }
                         else if self.job.as_ref().is_some_and(|job| job.summary) { "summary" } else { "transcription" };
-                    self.cancel_transcribe();
-                    self.message(&format!("The {what} stopped"), &text);
+                    let title = format!("The {what} stopped");
+                    if self.is_unfinished(&self.job.as_ref().unwrap().session) {
+                        notify(&title, &text, true);
+                    }
+                    self.cancel_job();
+                    self.message(&title, &text);
                 }
             }
         }
@@ -2049,6 +2113,130 @@ impl App {
 
     // -- dialogs and files ------------------------------------------------
 
+    // -- warnings ---------------------------------------------------------
+
+    /// Warn about sources that went silent or away.
+    fn watch_sources(&mut self) {
+        let (Some(limit), true) = (self.settings.silence(), self.recording.is_some()) else {
+            return self.window().set_warning("".into());
+        };
+        let present = self.graph.sources();
+        let mut sources = Vec::new();
+        for row in &mut self.rows {
+            let (heard, source) = (std::mem::take(&mut row.heard), &row.source);
+            let Some(capture) = &row.capture else { continue };
+            // Applications come and go with their sound.
+            let away = source.kind != Kind::App && !present.contains_key(&source.key);
+            let state = if away || !capture.running() || !capture.error().is_empty() { State::Gone }
+                else if heard { State::Heard } else { State::Quiet };
+            sources.push((source.key.clone(), source.name.clone(), state));
+        }
+        let heard = std::mem::take(&mut self.bot.heard);
+        if self.bot.link.is_some() && !self.bot.failed { // there was a message if it failed
+            sources.push(("bot".into(), "Discord".into(), if heard { State::Heard } else { State::Quiet }));
+        }
+        let (wrong, new) = self.watch.update(Instant::now(), limit, &sources);
+        self.window().set_warning(wrong.join("\n").into());
+        if !new.is_empty() {
+            self.warn("Check your recording", &new.join("\n"));
+        }
+    }
+
+    /// Also tell people who look at another window.
+    fn warn(&self, title: &str, text: &str) {
+        if self.settings.silence().is_some() {
+            notify(title, text, true);
+        }
+    }
+
+    pub fn silence_selected(&mut self, index: usize) {
+        self.settings.silence = SILENCES.get(index).copied();
+        self.save_settings();
+    }
+
+    // -- after a recording --------------------------------------------------
+
+    pub fn after_changed(&mut self) {
+        let window = self.window();
+        self.settings.after = After { transcribe: window.get_after_transcribe(), summarize: window.get_after_summarize(),
+            pages: window.get_after_pages() };
+        self.save_settings();
+    }
+
+    /// Go on with what should happen after a recording.
+    fn go_on(&mut self) {
+        // It would slow the computer down while playing.
+        if self.job.is_some() || self.recording.is_some() {
+            return;
+        }
+        let Some(folder) = self.settings.unfinished.first().cloned() else { return };
+        let Ok(session) = Session::load(&folder) else { return self.finished(&folder) };
+        let Some(step) = self.settings.after.next(&session, self.settings.notes.is_some()) else {
+            self.finished(&folder);
+            let mut parts = vec!["transcript"];
+            parts.extend((!summary::load(&folder).trim().is_empty()).then_some("summary"));
+            parts.extend(pages::load(&folder).is_some_and(|pages| !pages.is_empty()).then_some("suggestions for your pages"));
+            if transcript::Transcript::load(&folder).is_some() {
+                notify(&format!("{} is ready", session.title), &format!("Done: {}.", parts.join(", ")), false);
+            }
+            return;
+        };
+        let encrypted = session.tracks.iter().any(|t| Path::new(&t.file).extension().is_some_and(|e| e == vault::EXTENSION));
+        let key = &self.settings.encryption.key;
+        if step == Step::Transcribe && encrypted && !key.is_empty() && !vault::is_ready(key) {
+            return; // it's asked for when the app starts
+        }
+        let this = Some((folder.clone(), step));
+        if self.last_step == this { // never ask, and maybe pay, again and again
+            self.finished(&folder);
+            return self.message(&format!("Can't go on with “{}”", session.title), "The last step had no result.");
+        }
+        self.last_step = this;
+        self.save_now();
+        let Ok(session) = Session::load(&folder) else { return };
+        let request = match step {
+            Step::Transcribe => Ok(self.transcribe_request(&session)),
+            Step::Summarize => self.summary_request(&session),
+            Step::Pages => self.pages_request(&session).map(|(request, _)| request),
+        };
+        match request.and_then(|request| Job::start(&request).map_err(|e| format!("pnp-transcribe could not be started: {e}"))) {
+            Ok(job) => {
+                self.job = Some(job);
+                let window = self.window();
+                window.set_transcribe_progress(0.0);
+                if step == Step::Transcribe { window.set_transcribing("Starting…".into()) } else { window.set_summarizing("Starting…".into()) }
+            }
+            Err(error) => {
+                self.finished(&folder);
+                self.message(&format!("Can't go on with “{}”", session.title), &error);
+            }
+        }
+    }
+
+    /// Whether this session is worked on without being asked.
+    fn is_unfinished(&self, folder: &Path) -> bool {
+        self.settings.unfinished.iter().any(|f| f == folder)
+    }
+
+    pub fn unfinished(&self) -> usize {
+        self.settings.unfinished.len()
+    }
+
+    fn finished(&mut self, folder: &Path) {
+        if self.is_unfinished(folder) {
+            self.settings.unfinished.retain(|f| f != folder);
+            self.save_settings();
+        }
+    }
+
+    /// Cancel what is being done, and what would come after it.
+    pub fn cancel_job(&mut self) {
+        if let Some(folder) = self.job.as_ref().map(|job| job.session.clone()) {
+            self.finished(&folder);
+        }
+        self.cancel_transcribe();
+    }
+
     fn message(&mut self, title: &str, text: &str) {
         self.ask(title, text, "", Dialog::Message);
     }
@@ -2248,7 +2436,7 @@ impl App {
         let recording = self.recording.as_ref().map(|r| &r.session.folder);
         let transcribing = self.job.as_ref().map(|job| &job.session);
         let mut due = rule.due(Session::list(&self.library));
-        due.retain(|s| Some(&s.folder) != recording && Some(&s.folder) != transcribing);
+        due.retain(|s| Some(&s.folder) != recording && Some(&s.folder) != transcribing && !self.is_unfinished(&s.folder));
         due
     }
 
@@ -2515,10 +2703,13 @@ impl App {
                 (!error.is_empty()).then(|| format!("{}: {error}", row.source.name))
             }).filter(|error| !self.reported.contains(error)).collect();
             for error in errors {
+                self.warn("A track stopped recording", &error);
                 self.message("A track stopped recording", &error);
                 self.reported.push(error);
             }
         }
+        self.watch_sources();
+        self.go_on();
         if Instant::now() >= self.info_due {
             self.show_info();
         }
@@ -2557,6 +2748,14 @@ fn update_row<T: Clone + PartialEq + 'static>(model: &VecModel<T>, index: usize,
         Some(_) => model.set_row_data(index, item),
         None => model.push(item),
     }
+}
+
+/// Show a notification on the desktop. It's fine if that isn't possible.
+fn notify(title: &str, text: &str, important: bool) {
+    let mut program = command("notify-send");
+    program.args(["-a", "PnP Recorder", "-i", "pnp-recorder", "-u", if important { "critical" } else { "normal" }, "--", title])
+        .arg(text.replace('&', "&amp;").replace('<', "&lt;"));
+    thread::spawn(move || program.status());
 }
 
 /// Open a folder or link in the program that's meant for it.
@@ -2689,7 +2888,9 @@ fn connect(window: &AppWindow, app: &Shared) {
     on!(on_open_transcribe, |app| app.open_transcribe());
     on!(on_service_selected, |app, index| app.select_service(index as usize));
     on!(on_transcribe_closed, |app, confirmed| app.transcribe_closed(confirmed));
-    on!(on_cancel_transcribe, |app| app.cancel_transcribe());
+    on!(on_cancel_transcribe, |app| app.cancel_job());
+    on!(on_silence_selected, |app, index| app.silence_selected(index as usize));
+    on!(on_after_changed, |app| app.after_changed());
     on!(on_jump_line, |app, index| app.jump_line(index as usize));
     on!(on_export_mix, |app| app.choose_export());
     on!(on_open_folder, |app| if let Some(session) = app.session() {

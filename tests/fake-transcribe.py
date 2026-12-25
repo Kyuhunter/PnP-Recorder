@@ -2,6 +2,8 @@
 """Stands in for pnp-transcribe in tests/clicks.sh."""
 import json, os, sys, time
 
+sys.stderr = open(os.environ["E2E_SHOTS"] + "/fake-transcribe.log", "a") # the app hides it
+
 if sys.argv[1:2] == ["models"]:
     assert sys.argv[2:] == ["speech", "https://api.groq.com/openai/v1"], sys.argv
     print(json.dumps({"Ok": [f"whisper-{i}" for i in range(12)]}))
@@ -19,10 +21,16 @@ if request["question"]:
 if request["summary"]:
     asked = request["summary"]["user"]
     assert request["engine"] == {"online": {"url": "https://api.anthropic.com/v1", "model": "claude-sonnet-5-6"}}
-    assert request["summary"]["system"].startswith("Write like a bard.\nEverything inside tags"), request
-    assert "Ana is the game master" in asked and not request["pages"], request
+    if request["pages"]:
+        with open(os.path.join(request["session"], "pages.json"), "w") as file:
+            json.dump([{"name": "Bat", "kind": "character", "text": "Flew by"}], file)
+        print(json.dumps({"report": "finished"}), flush=True)
+        sys.exit()
+    resumed = "E2E_RESUMED" in os.environ
+    assert request["summary"]["system"].startswith("You write" if resumed else "Write like a bard.\nEverything inside tags"), request
+    assert "Ana is the game master" in asked, request
     assert "A gothic land" in asked and "Counts are vampires" in asked, asked
-    assert "Thorin: 0: You enter" in asked and "<existing_pages>\nStrahd\n" in asked, asked
+    assert "Thorin: 0: You enter" in asked and ("<existing_pages>\nStrahd\n" in asked or resumed), asked
     print(json.dumps({"report": "progress", "text": "Summarising", "done": -1.0}), flush=True)
     time.sleep(0.5)
     with open(os.path.join(request["session"], "summary.md"), "w") as file:
@@ -30,11 +38,13 @@ if request["summary"]:
     print(json.dumps({"report": "finished"}), flush=True)
     sys.exit()
 assert "sk-secret" not in str(sys.argv) + str(request), "the helper looks the key up itself"
-assert request["engine"] == {"online": {"url": "https://api.groq.com/openai/v1", "model": "whisper-large-v3-turbo"}}
+online = request["engine"]["online"]
+assert online["url"] == "https://api.groq.com/openai/v1", online
+assert "E2E_RESUMED" in os.environ or online["model"] == "whisper-large-v3-turbo", online
 print(json.dumps({"report": "progress", "text": "Transcribing", "done": 0.5}), flush=True)
 time.sleep(1.2)
 words = "You enter a dark hall, and something large moves behind the pillars. What do you do?"
-lines = [{"start": i / 10, "end": i / 10 + 0.1, "speaker": ("Ben", "Ana")[i % 2], "text": f"{i}: {words}"} for i in range(40)]
+lines = [{"start": i / 10, "end": i / 10 + 0.1, "speaker": ("Thorin" if "E2E_RESUMED" in os.environ else "Ben", "Ana")[i % 2], "text": f"{i}: {words}"} for i in range(40)]
 with open(os.path.join(request["session"], "transcript.json"), "w") as file:
     json.dump({"model": "a test", "lines": lines}, file)
 print(json.dumps({"report": "finished"}), flush=True)

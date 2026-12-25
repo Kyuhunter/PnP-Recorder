@@ -1,4 +1,4 @@
-import { Button, ComboBox, LineEdit, ListView, Palette, ScrollView, TextEdit } from "std-widgets.slint";
+import { Button, CheckBox, ComboBox, LineEdit, ListView, Palette, ScrollView, TextEdit } from "std-widgets.slint";
 import { Choice } from "choice.slint";
 
 component Heading inherits Text {
@@ -130,6 +130,12 @@ export component SettingsPage inherits ScrollView {
     in property <bool> encryption;
     in property <string> deletion;
     in property <string> bot;
+    in-out property <int> silence;
+    callback silence-selected(int);
+    in-out property <bool> after-transcribe;
+    in-out property <bool> after-summarize;
+    in-out property <bool> after-pages;
+    callback after-changed;
     in property <string> notes-folder;
     in property <string> notes-suggestion;
     in-out property <bool> online;
@@ -196,6 +202,41 @@ export component SettingsPage inherits ScrollView {
                     name: "Automatic deletion";
                     Value { text: root.deletion; }
                     Button { text: "Change…"; clicked => { root.open-deletion(); } }
+                }
+
+                Setting {
+                    name: "Warn if silent";
+                    ComboBox {
+                        horizontal-stretch: 1;
+                        model: ["Never", "After 1 minute", "After 2 minutes", "After 5 minutes", "After 10 minutes"];
+                        current-index <=> root.silence;
+                        selected => { root.silence-selected(self.current-index); }
+                    }
+                }
+                Hint { text: "Shows a warning while recording if nothing is heard from a source, or if a device is unplugged."; }
+
+                Heading { text: "After a recording"; }
+                CheckBox {
+                    text: "Transcribe it";
+                    checked <=> root.after-transcribe;
+                    toggled => { root.after-changed(); }
+                }
+                CheckBox {
+                    text: "Then summarise it";
+                    enabled: root.after-transcribe;
+                    checked <=> root.after-summarize;
+                    toggled => { root.after-changed(); }
+                }
+                CheckBox {
+                    text: "Then look for news about your pages, which you can check before they are added";
+                    enabled: root.after-transcribe && root.after-summarize && root.notes-folder != "";
+                    checked <=> root.after-pages;
+                    toggled => { root.after-changed(); }
+                }
+                Hint {
+                    text: "This starts without asking, with the services and models chosen below."
+                        + (root.after-transcribe && root.online ? " Everyone's voices go to the transcription service." : "")
+                        + (root.after-transcribe && root.after-summarize && !root.summary-url.starts-with("http://") ? " The transcript, your notes and what you entered about the campaign go to the service for summaries." : "");
                 }
 
                 Heading { text: "Discord bot"; }
