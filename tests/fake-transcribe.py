@@ -18,6 +18,7 @@ if request["question"]:
             {"report": "answer", "text": "A [[Count]]. #private\nA vampire.", "found": "x"}), flush=True)
         sys.exit()
     assert question["campaign"] == "Curse of Strahd" and "Ana is the game master" in question["about"], question
+    assert "Thorin plays Oakenfist" in question["about"], question
     if question["before"]:
         print(json.dumps({"report": "failed", "text": "Out of ideas"}), flush=True)
     else:
@@ -54,9 +55,18 @@ if request["summary"]:
     assert request["summary"]["system"].startswith("You write" if resumed else "Write like a bard.\nEverything inside tags"), request
     assert "Ana is the game master" in asked, request
     assert "A gothic land" in asked and "Counts are vampires" in asked, asked
-    assert "Thorin: 0: You enter" in asked and ("<existing_pages>\nStrahd\n" in asked or resumed), asked
+    gm = "Dana" if resumed else "Ana" # her name was entered in the settings in between
+    assert f"Players: Thorin plays Oakenfist, {gm} is the game master" in asked, asked
+    assert "\nOakenfist: 0: You enter" in asked and "\nGM: 1: You enter" in asked and ("<existing_pages>\nStrahd\n" in asked or resumed), asked
     print(json.dumps({"report": "progress", "text": "Summarising", "done": -1.0}), flush=True)
     time.sleep(0.5)
+    npcs = request["npcs"]
+    assert "\n1 GM: 1: You enter" in npcs["user"] and "\nOakenfist: 0: You enter" in npcs["user"], npcs
+    with open(os.path.join(request["session"], "transcript.json")) as file:
+        transcript = json.load(file)
+    transcript["npcs"], transcript["lines"][1]["npc"] = True, "Rahadin"
+    with open(os.path.join(request["session"], "transcript.json"), "w") as file:
+        json.dump(transcript, file)
     with open(os.path.join(request["session"], "summary.md"), "w") as file:
         file.write("They met [[Strahd]].")
     print(json.dumps({"report": "finished"}), flush=True)
@@ -68,7 +78,7 @@ assert "E2E_RESUMED" in os.environ or online["model"] == "whisper-large-v3-turbo
 print(json.dumps({"report": "progress", "text": "Transcribing", "done": 0.5}), flush=True)
 time.sleep(1.2)
 words = "You enter a dark hall, and something large moves behind the pillars. What do you do?"
-lines = [{"start": i / 10, "end": i / 10 + 0.1, "speaker": ("Thorin" if "E2E_RESUMED" in os.environ else "Ben", "Ana")[i % 2], "text": f"{i}: {words}"} for i in range(40)]
+lines = [{"start": i / 10, "end": i / 10 + 0.1, "speaker": (("Thorin", "Dana") if "E2E_RESUMED" in os.environ else ("Ben", "Ana"))[i % 2], "text": f"{i}: {words}"} for i in range(40)]
 with open(os.path.join(request["session"], "transcript.json"), "w") as file:
     json.dump({"model": "a test", "lines": lines}, file)
 print(json.dumps({"report": "finished"}), flush=True)

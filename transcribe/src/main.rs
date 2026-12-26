@@ -5,7 +5,7 @@ use std::io::Write;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use pnp_recorder::{ask, pages};
+use pnp_recorder::{ask, npcs, pages};
 use pnp_recorder::costs::{self, Usage};
 use pnp_recorder::service_key;
 use pnp_recorder::settings::Settings;
@@ -84,6 +84,12 @@ fn transcribe() -> Result<(), String> {
                 let text = ask_model(what, prompt)?;
                 report(&Report::Answer { text, found: String::new() });
                 return Ok(());
+            }
+            if let Some(prompt) = &request.npcs {
+                report(&Report::Progress { text: "Looking for whom the game master speaks as".into(), done: -1.0 });
+                if let Err(text) = npcs::note(&request.session, prompt, &|prompt| ask_model("NPCs in transcripts", prompt)) {
+                    report(&Report::Note { text }); // the summary matters more
+                }
             }
             if let Some(prompt) = &request.summary {
                 report(&Report::Progress { text: if request.pages { "Looking for news about your pages" } else { "Summarising" }.into(), done: -1.0 });

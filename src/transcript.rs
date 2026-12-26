@@ -24,6 +24,9 @@ pub struct Line {
     #[serde(default)]
     pub track: String,
     pub text: String,
+    /// Whom the game master speaks as.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub npc: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -31,6 +34,9 @@ pub struct Transcript {
     /// What made it, for people to read.
     pub model: String,
     pub lines: Vec<Line>,
+    /// Whether a model has looked for those whom the game master speaks as.
+    #[serde(default)]
+    pub npcs: bool,
 }
 
 impl Transcript {
@@ -50,7 +56,10 @@ impl Transcript {
             });
             if let Some(track) = track {
                 line.track.clone_from(&track.file);
-                line.speaker = session.speaker(track).into();
+                line.speaker = session.in_game_name(track).into();
+                if session.role(track).1 && !line.npc.is_empty() {
+                    line.speaker += &format!(" as {}", line.npc);
+                }
             }
         }
         if transcript != before {
@@ -64,6 +73,7 @@ impl Transcript {
         self.lines.iter_mut().map(|line| {
             let (text, count) = replace_word(&line.text, from, to);
             line.text = text;
+            line.npc = replace_word(&line.npc, from, to).0;
             count
         }).sum()
     }
@@ -194,6 +204,9 @@ pub struct Request {
     /// Report the answer to `summary` instead of saving it, and note its cost under this name.
     #[serde(default)]
     pub reply: Option<String>,
+    /// Before the summary, note whom the game master speaks as.
+    #[serde(default)]
+    pub npcs: Option<Prompt>,
     /// What to replace in the finished transcript.
     #[serde(default)]
     pub corrections: Vec<(String, String)>,
@@ -212,6 +225,8 @@ pub enum Report {
     /// The answer to a question, and what was looked at for it.
     Answer { text: String, found: String },
     Failed { text: String },
+    /// Something that is less important didn't work. The work goes on.
+    Note { text: String },
 }
 
 /// A transcription or summary in progress. Dropping it cancels it; what has been

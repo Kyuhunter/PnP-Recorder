@@ -42,6 +42,11 @@ Written in Rust and light on memory: about 25 MB while recording two sources.
 - Playback from 0.75× to 2×, markers and notes.
 - Click a track's name to change it. Discord and device names are only the default. Transcripts
   follow, and new sessions use the name you gave last, first of all in the same campaign.
+- Enter the character next to the player's name, and tick **GM** for the game master. Transcripts then only use
+  the character's name, or "GM". Models learn who plays whom, in case a player's name is used at the table, and so do notes
+  and `/recap`. New sessions of the same campaign remember it.
+- When the game master speaks as an NPC, the transcript says so, like "GM as Ilse". A language model finds these lines when
+  you summarise the session. If it got one wrong, click **Correct…** next to the line.
 - Export the mix as MP3, Opus or FLAC.
 - See who spoke for how long, even after the audio is deleted.
 - Turn a session into text, with a model on your computer or an online service.
@@ -309,7 +314,8 @@ settings. If a message can't be sent, you are asked to tell them yourself.
 
 In that channel, players can use `/summary`, for the latest approved summary or the one of a
 certain session, `/ask`, and `/recap`, which tells what their own character did and promised. Only the one who
-used it sees the recap. It finds the character by lines such as "Ben plays Thorin" in **Who plays whom**, where Ben
+used it sees the recap. It uses the character you entered next to the player's name on the Review tab, or else
+lines such as "Ben plays Thorin" in **Who plays whom**, where Ben
 is the name you gave the player or the one in Discord. The app has to be open. Answers come from a language model, which
 for these questions only gets:
 

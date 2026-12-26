@@ -129,8 +129,8 @@ pub fn run(folder: &Path, client: &Client, engine: &Engine, language: &str, prog
     for request in &requests {
         for (turn, text) in request.iter().zip(&partial.done[&key(request)]) {
             if !is_sound(text) {
-                lines.push(Line { start: seconds(turn.start), end: seconds(turn.end),
-                    speaker: session.speaker(&session.tracks[turn.track]).into(), text: text.clone(),
+                lines.push(Line { npc: String::new(), start: seconds(turn.start), end: seconds(turn.end),
+                    speaker: session.in_game_name(&session.tracks[turn.track]).into(), text: text.clone(),
                     track: session.tracks[turn.track].file.clone() });
             }
         }
@@ -141,7 +141,7 @@ pub fn run(folder: &Path, client: &Client, engine: &Engine, language: &str, prog
         Engine::Online { url, model } => format!("{model} at {}",
             pnp_recorder::transcript::allowed_host(url).unwrap_or(url)),
     };
-    Transcript { model, lines }.save(folder).map_err(problem)?;
+    Transcript { npcs: false, model, lines }.save(folder).map_err(problem)?;
     let _ = fs::remove_file(folder.join(PARTIAL));
     Ok(())
 }

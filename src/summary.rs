@@ -39,12 +39,14 @@ pub struct Choices {
     pub instructions: String,
     /// Whether to send the summary of the session before.
     pub previous: bool,
+    /// Whether to note in the transcript whom the game master speaks as.
+    pub npcs: bool,
 }
 
 impl Default for Choices {
     fn default() -> Self {
         let (_, url, model) = SERVICES[0];
-        Self { url: url.into(), model: model.into(), system: String::new(), instructions: INSTRUCTIONS.into(), previous: true }
+        Self { url: url.into(), model: model.into(), system: String::new(), instructions: INSTRUCTIONS.into(), previous: true, npcs: true }
     }
 }
 
@@ -155,6 +157,13 @@ pub fn prompt(material: &Material) -> Prompt {
         system += "\nWhat is in notes_taken was written down during the session and matters: all of it belongs in the \
             record. Tags such as #quest tell what a note is about. Leave the tags themselves out.";
     }
+    if material.session.has_roles() {
+        system += "\nThe transcript calls speakers by the names of their characters, and the game master GM, or GM as someone if it is \
+            known whom they speak for. Players tells \
+            who plays whom, only for reference: when someone is called by the name of a player, their character is meant. \
+            In the record, use the names of characters, not those of players. The game master describes the world and \
+            speaks for everyone else in it.";
+    }
     if let Some(pages) = material.pages {
         system += "\nPut the names of characters, places, factions and important items in double square brackets when \
             they first appear, like [[Name]].";
@@ -174,7 +183,7 @@ pub fn material(material: &Material) -> String {
     add("campaign", material.setting);
     add("existing_pages", &material.pages.unwrap_or_default().join("\n"));
     add("previous_session", material.previous);
-    add("session", &format!("{}\nPlayers: {}", material.session.title, material.session.people().join(", ")));
+    add("session", &format!("{}\nPlayers: {}", material.session.title, material.session.cast()));
     add("notes_taken", &notes::shared(&material.session.notes));
     add("moments_marked", &material.session.markers.iter().map(|m| m.text.trim())
         .filter(|t| !t.is_empty() && !notes::is_private(t))

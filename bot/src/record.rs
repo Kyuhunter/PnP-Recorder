@@ -201,8 +201,8 @@ pub fn run(bot: &mut Bot, channel: u64, library: &Path, encrypted: bool, minutes
             BotEvent::Audio(user, packet) => if let Some((name, file)) = players.audio(bot, user, &packet)? {
                 println!("{}  new track: {name}", format_time(recording.elapsed()));
                 let identity = discord_identity(user);
-                let renamed = recording.session.usual_name(&identity, &name);
-                recording.session.tracks.push(Track { renamed, ..Track::new(&name, file, identity) });
+                let track = recording.session.with_usual(Track::new(&name, file, identity));
+                recording.session.tracks.push(track);
                 let _ = recording.session.save();
             },
             BotEvent::Joined(user) | BotEvent::Left(user) => {

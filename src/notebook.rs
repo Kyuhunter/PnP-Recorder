@@ -128,7 +128,12 @@ pub fn find(root: &Path, session: &Session) -> Option<PathBuf> {
 
 fn content(session: &Session, summary: &str) -> String {
     let mut parts = Vec::new();
-    let people = session.people();
+    let people: Vec<_> = session.roles().into_iter().map(|role| match role {
+        (name, _, true) => format!("{name} (GM)"),
+        (name, character, _) if character.is_empty() || character == name => name.into(),
+        (name, character, _) if character.contains(['[', ']', '|', '#', '^']) => format!("{name} ({character})"),
+        (name, character, _) => format!("{name} ([[{character}]])"),
+    }).collect();
     if !people.is_empty() {
         parts.push(format!("**Players:** {}", people.join(", ")));
     }

@@ -159,6 +159,9 @@ fn a_recap_knows_whose_it_is() {
     let names = |campaign, user, name| players::names_of(std::slice::from_ref(&session), campaign, &about, user, name);
     assert_eq!(names("Curse", 7, "ben"), ["Ben", "xX_ben_Xx", "Thorin"]);
     assert_eq!(names("Curse", 8, "Cleo"), ["Cleo", "Mira"]);
+    let mut entered = session.clone(); // what is entered at the track counts more
+    entered.set_role(0, "Balin", false);
+    assert_eq!(players::names_of(&[entered], "Curse", &about, 7, "ben"), ["Ben", "xX_ben_Xx", "Balin"]);
     assert_eq!(names("Curse", 8, "Ireena"), ["Ireena"], "that would tell a secret");
     assert_eq!(names("Other", 7, "benny"), ["benny"]);
     let asked = players::recap(&["A\n\nB".into(), "Thorin".into()]);

@@ -422,3 +422,101 @@ fn the_sound_check_finds_bad_sources() {
     assert_eq!(verdict(&[0.3], Kind::Mic, "not connected."), (false, "X: not connected.".into()));
     assert!(verdict(&[], Kind::App, "not playing anything right now.").0);
 }
+
+#[test]
+fn characters_belong_to_a_person_in_a_campaign() {
+    let library = std::env::temp_dir().join(format!("pnp-roles-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&library);
+    let session = |name: &str| Session::create(&library, "", (!name.is_empty()).then(|| Campaign { name: name.into(), number: 1 })).unwrap();
+    let mut first = session("Strahd");
+    first.tracks = vec![Track { mic: true, ..Track::new("USB Mic", "1.flac".into(), "mic:x".into()) },
+        Track::new("Ana (Discord)", "2.flac".into(), "discord:2".into()), Track::new("Ben", "3.flac".into(), "discord:1".into()),
+        Track::new("Music", "4.flac".into(), "app:music".into())];
+    // The microphone and the Discord track are of the same person.
+    assert_eq!(first.set_role(1, "", true), [0, 1]);
+    assert_eq!(first.set_role(2, " Thorin ", false), [2]);
+    assert!(first.set_role(9, "X", false).is_empty());
+    first.rename_track(2, "Benjamin");
+    let labels = |s: &Session| s.tracks.iter().map(|t| s.label(t)).collect::<Vec<_>>();
+    assert_eq!(labels(&first), ["Ana (GM)", "Ana (GM)", "Benjamin (Thorin)", "Music"]);
+    let spoken = |s: &Session| s.tracks.iter().map(|t| s.in_game_name(t).to_owned()).collect::<Vec<_>>();
+    assert_eq!(spoken(&first), ["GM", "GM", "Thorin", "Music"]);
+    assert_eq!(first.cast(), "Ana is the game master, Benjamin plays Thorin");
+    assert_eq!(first.roles(), [("Ana", "", true), ("Benjamin", "Thorin", false)]);
+    first.save().unwrap();
+    assert_eq!(labels(&Session::load(&first.folder).unwrap()), labels(&first));
+
+    let ben = || Track::new("ben_2", "a.flac".into(), "discord:1".into());
+    let mut next = session("Strahd");
+    let track = next.with_usual(ben());
+    assert_eq!((track.renamed.as_deref(), track.character.as_str(), track.gm), (Some("Benjamin"), "Thorin", false));
+    assert!(next.with_usual(Track::new("USB Mic", "b.flac".into(), "mic:x".into())).gm);
+    for other in ["Avernus", ""] { // the same person, but someone else to play
+        let track = session(other).with_usual(ben());
+        assert_eq!((track.renamed.as_deref(), track.character.as_str()), (Some("Benjamin"), ""));
+    }
+    // The Discord track is new, but the microphone knows who this is.
+    next.tracks = vec![Track { mic: true, ..first.tracks[0].clone() }, Track::new("Ana (Discord)", "2.flac".into(), "discord:2".into())];
+    assert_eq!(labels(&next), ["Ana (GM)", "Ana (GM)"]);
+    next.set_role(0, "Mira", false);
+    assert_eq!(labels(&next), ["Ana (Mira)", "Ana (Mira)"]);
+    next.rename_track(1, "Mira");
+    assert_eq!(labels(&next)[1], "Mira"); // nothing to add
+    fs::remove_dir_all(library).unwrap();
+}
+
+#[test]
+fn models_learn_who_plays_whom() {
+    use pnp_recorder::summary::{Material, prompt};
+    let library = std::env::temp_dir().join(format!("pnp-cast-{}", std::process::id()));
+    let mut session = Session::create(&library, "One", None).unwrap();
+    session.tracks = ["Dana", "Ben", "Cleo"].iter().enumerate().map(|(i, name)| Track::new(name, format!("bot-{i}.flac"), name.to_string())).collect();
+    let ask = |session: &Session| prompt(&Material { system: "", session, lines: &[], instructions: "", setting: "", previous: "", pages: None });
+    let before = ask(&session);
+    assert!(before.user.contains("Players: Dana, Ben, Cleo") && !before.system.contains("game master GM"), "{}", before.user);
+    session.set_role(0, "", true);
+    session.set_role(1, "Thorin", false);
+    let after = ask(&session);
+    assert!(after.user.contains("Players: Dana is the game master, Ben plays Thorin, Cleo") && after.system.contains("game master GM"), "{}", after.user);
+    fs::remove_dir_all(library).unwrap();
+}
+
+#[test]
+fn transcripts_tell_whom_the_game_master_speaks_as() {
+    use pnp_recorder::npcs;
+    use pnp_recorder::transcript::{Line, Transcript};
+    let library = std::env::temp_dir().join(format!("pnp-npcs-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&library);
+    let mut session = Session::create(&library, "One", None).unwrap();
+    session.tracks = vec![Track { gm: true, ..Track::new("Dana", "bot-1.flac".into(), "discord:1".into()) },
+        Track { character: "Thorin".into(), ..Track::new("Ben", "bot-2.flac".into(), "discord:2".into()) }];
+    session.save().unwrap();
+    let line = |track: &str, text: &str| Line { start: 0.0, end: 1.0, speaker: String::new(), track: track.into(), text: text.into(), npc: String::new() };
+    let folder = session.folder.clone();
+    Transcript { model: "x".into(), npcs: false, lines: vec![line("bot-1.flac", "The door opens."), line("bot-2.flac", "Hello?"),
+        line("bot-1.flac", "Who goes there?"), line("bot-1.flac", "Bring him back.")] }.save(&folder).unwrap();
+    let load = || Transcript::load_for(&session).unwrap().unwrap();
+    assert!(npcs::wanted(&load()));
+    let prompt = npcs::prompt(&load(), "By the sea", &["Ilse".into()]);
+    assert!(prompt.user.contains("\n0 GM: The door opens.\nThorin: Hello?\n2 GM: Who goes there?"), "{}", prompt.user);
+    assert!(prompt.user.contains("By the sea") && prompt.user.contains("<known_names>\nIlse"));
+
+    assert!(npcs::note(&folder, &prompt, &|_| Ok("Sorry".into())).is_err() && npcs::wanted(&load()));
+    let mut corrected = load();
+    corrected.lines[3].npc = "Jory".into(); // by hand
+    corrected.save(&folder).unwrap();
+    // Lines of players and lines that don't exist are left alone.
+    let answer = r#"Sure: {"npcs": [{"name": " [[Ilse]]\n", "lines": [2, 1, 3, 99]}]}"#;
+    npcs::note(&folder, &prompt, &|_| Ok(answer.into())).unwrap();
+    let speakers = || load().lines.into_iter().map(|l| l.speaker).collect::<Vec<_>>();
+    assert_eq!(speakers(), ["GM", "Thorin", "GM as Ilse", "GM as Jory"]);
+    assert!(!npcs::wanted(&load()));
+    assert!(fs::read_to_string(folder.join("transcript.txt")).unwrap().contains("GM as Ilse: Who goes there?"));
+    let mut transcript = load();
+    transcript.replace("Ilse", "Elsa");
+    transcript.save(&folder).unwrap();
+    assert_eq!(speakers()[2], "GM as Elsa");
+    session.set_role(0, "Mira", false); // not the game master after all
+    assert_eq!(Transcript::load_for(&session).unwrap().unwrap().lines[2].speaker, "Mira");
+    fs::remove_dir_all(library).unwrap();
+}

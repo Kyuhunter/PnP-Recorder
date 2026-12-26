@@ -20,6 +20,12 @@ pub struct Track {
     /// The name given to it by hand, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub renamed: Option<String>,
+    /// Whom this person plays, if anyone.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub character: String,
+    /// Whether this is the game master, whose character doesn't count.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gm: bool,
     /// Recognises a person or a device in other sessions.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub identity: String,
@@ -47,7 +53,7 @@ pub fn discord_identity(user: u64) -> String {
 
 impl Track {
     pub fn new(name: &str, file: String, identity: String) -> Self {
-        Self { name: name.into(), renamed: None, identity, file, volume: 1.0, muted: false, mic: false }
+        Self { name: name.into(), renamed: None, character: String::new(), gm: false, identity, file, volume: 1.0, muted: false, mic: false }
     }
 
     pub fn shown_name(&self) -> &str {
@@ -208,30 +214,112 @@ impl Session {
             .unwrap_or(track.name.strip_suffix(OWN).unwrap_or(&track.name))
     }
 
-    /// Everyone whose name is known. Tracks can also be named after devices or apps.
-    pub fn people(&self) -> Vec<&str> {
-        let mut people = Vec::new();
+    /// The character of whoever is heard in a track, and whether they are the game master.
+    /// The same person can have several tracks.
+    pub fn role<'a>(&'a self, track: &'a Track) -> (&'a str, bool) {
+        let name = self.speaker(track);
+        std::iter::once(track).chain(self.tracks.iter().filter(|t| self.speaker(t) == name))
+            .find(|t| t.gm || !t.character.is_empty()).map_or(("", false), |t| if t.gm { ("", true) } else { (&t.character, false) })
+    }
+
+    /// Who is heard, with their role, like "Ben (Thorin)" or "Dana (GM)".
+    pub fn label(&self, track: &Track) -> String {
+        let name = self.speaker(track);
+        match self.role(track) {
+            (_, true) => format!("{name} (GM)"),
+            (character, _) if character.is_empty() || character == name => name.into(),
+            (character, _) => format!("{name} ({character})"),
+        }
+    }
+
+    /// What transcripts call whoever is heard: their character, "GM", or their own name if there is neither.
+    pub fn in_game_name<'a>(&'a self, track: &'a Track) -> &'a str {
+        match self.role(track) {
+            (_, true) => "GM",
+            ("", _) => self.speaker(track),
+            (character, _) => character,
+        }
+    }
+
+    /// Who plays whom, like "Ben plays Thorin, Dana is the game master".
+    pub fn cast(&self) -> String {
+        self.roles().into_iter().map(|role| match role {
+            (name, _, true) => format!("{name} is the game master"),
+            (name, character, _) if character.is_empty() || character == name => name.into(),
+            (name, character, _) => format!("{name} plays {character}"),
+        }).collect::<Vec<_>>().join(", ")
+    }
+
+    /// Whether any character or game master is known.
+    pub fn has_roles(&self) -> bool {
+        self.roles().iter().any(|(_, character, gm)| *gm || !character.is_empty())
+    }
+
+    /// Set the role of whoever is heard in a track, in all of their tracks. Returns which these are.
+    pub fn set_role(&mut self, index: usize, character: &str, gm: bool) -> Vec<usize> {
+        let Some(name) = self.tracks.get(index).map(|track| self.speaker(track)) else { return Vec::new() };
+        let same: Vec<_> = (0..self.tracks.len()).filter(|i| self.speaker(&self.tracks[*i]) == name).collect();
+        for i in &same {
+            (self.tracks[*i].character, self.tracks[*i].gm) = (character.trim().into(), gm);
+        }
+        same
+    }
+
+    /// Everyone whose name is known, with their character and whether they are the game master.
+    pub fn roles(&self) -> Vec<(&str, &str, bool)> {
+        let mut roles: Vec<(&str, &str, bool)> = Vec::new();
         for track in &self.tracks {
-            let name = self.speaker(track);
-            let known = track.file.starts_with("bot-") || track.renamed.is_some() || name != track.name;
-            if known && !people.contains(&name) {
-                people.push(name);
+            let (name, (character, gm)) = (self.speaker(track), self.role(track));
+            let known = self.is_known(track) || gm || !character.is_empty();
+            if known && !roles.iter().any(|role| role.0 == name) {
+                roles.push((name, character, gm));
             }
         }
-        people
+        roles
+    }
+
+    /// Tracks can also be named after devices or apps.
+    fn is_known(&self, track: &Track) -> bool {
+        track.file.starts_with("bot-") || track.renamed.is_some() || self.speaker(track) != track.name
+    }
+
+    /// Everyone whose name is known.
+    pub fn people(&self) -> Vec<&str> {
+        self.roles().into_iter().map(|role| role.0).collect()
     }
 
     /// The name given to someone the last time they took part, preferably in the
     /// same campaign, where they may play someone else.
     pub fn usual_name(&self, identity: &str, name: &str) -> Option<String> {
-        let mut others = Self::list(self.folder.parent()?);
+        self.others().iter().find_map(|session| session.track_of(identity, name)).and_then(|track| track.renamed.clone())
+    }
+
+    /// A new track with the usual name, and the role from the last session of the same campaign.
+    pub fn with_usual(&self, mut track: Track) -> Track {
+        let others = self.others();
+        let find = |session: &&Self| session.track_of(&track.identity, &track.name).is_some();
+        let renamed = others.iter().find(find).and_then(|s| s.track_of(&track.identity, &track.name)?.renamed.clone());
+        let campaign = |session: &Self| session.campaign.as_ref().map(|c| c.name.clone());
+        let last = others.iter().filter(|s| campaign(s).is_some() && campaign(s) == campaign(self)).find(find);
+        if let Some((character, gm)) = last.and_then(|s| Some(s.role(s.track_of(&track.identity, &track.name)?))) {
+            (track.character, track.gm) = (character.into(), gm);
+        }
+        track.renamed = renamed;
+        track
+    }
+
+    /// The track of someone or something. Older sessions only have names.
+    fn track_of(&self, identity: &str, name: &str) -> Option<&Track> {
+        self.tracks.iter().find(|t| if t.identity.is_empty() { t.name == name } else { t.identity == identity })
+    }
+
+    /// All other sessions, those of the same campaign first, and then the latest first.
+    fn others(&self) -> Vec<Self> {
+        let mut others = Self::list(self.folder.parent().unwrap_or(Path::new("")));
         others.retain(|session| session.folder != self.folder);
         let campaign = |session: &Self| session.campaign.as_ref().map(|c| c.name.clone());
         others.sort_by_key(|session| campaign(session) != campaign(self)); // keeps the order otherwise
-        others.iter().flat_map(|session| &session.tracks)
-            // Older sessions only have names.
-            .find(|t| if t.identity.is_empty() { t.name == name } else { t.identity == identity })
-            .and_then(|t| t.renamed.clone())
+        others
     }
 
     /// Give a track another name. An empty one brings back the default.
@@ -295,8 +383,7 @@ impl Session {
 
     fn add_track(&mut self, source: &Source, extension: &str) -> Track {
         let file = format!("{:02}-{}.{extension}", self.tracks.len() + 1, slug(&source.name));
-        let track = Track { mic: source.kind == Kind::Mic, renamed: self.usual_name(&source.key, &source.name),
-            ..Track::new(&source.name, file, source.key.clone()) };
+        let track = Track { mic: source.kind == Kind::Mic, ..self.with_usual(Track::new(&source.name, file, source.key.clone())) };
         self.tracks.push(track.clone());
         track
     }

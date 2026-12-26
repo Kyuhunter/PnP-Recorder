@@ -296,6 +296,13 @@ fn main() {
                 assert_eq!(ui.get_transcript().row_data(0).unwrap().speaker, "Thorin");
                 assert_eq!(ui.get_transcript().row_data(1).unwrap().speaker, "Ana");
                 assert_eq!(ui.get_markers().row_data(0).unwrap().text, "Thorin joined");
+                click(480.0, 206.0); // the character next to it
+                "Oakenfist".chars().for_each(|c| press(c.into()));
+                press(Key::Return.into());
+                assert_eq!(ui.get_tracks().row_data(1).unwrap().character, "Oakenfist");
+                click(512.0, 316.0); // GM, for Ana
+                assert!(ui.get_tracks().row_data(2).unwrap().gm);
+                shot("roles");
                 assert!(ui.get_service_key_saved() && !ui.get_saving_key());
                 click(1053.0, 20.0); // the gear on the far right
                 assert_eq!(ui.get_tab(), 2);
@@ -372,7 +379,8 @@ fn main() {
                 shot("one-password");
                 ui.invoke_encryption_closed(true);
                 ui.set_tab(1);
-                assert_eq!(ui.get_transcript().row_data(0).unwrap().speaker, "Thorin");
+                assert_eq!(ui.get_transcript().row_data(0).unwrap().speaker, "Oakenfist");
+                assert_eq!(ui.get_transcript().row_data(1).unwrap().speaker, "GM");
                 app.borrow_mut().seek(0.0);
                 app.borrow_mut().toggle_play();
             }
@@ -383,7 +391,7 @@ fn main() {
                 shot("notes-panel");
                 ui.set_panel(3);
                 ui.invoke_open_statistics();
-                assert!(ui.get_speakers().iter().any(|s| s.name == "Thorin" && s.fraction > 0.0), "{:?}", ui.get_speakers().iter().collect::<Vec<_>>());
+                assert!(ui.get_speakers().iter().any(|s| s.name == "Thorin (Oakenfist)" && s.fraction > 0.0), "{:?}", ui.get_speakers().iter().collect::<Vec<_>>());
                 shot("statistics");
                 ui.set_panel(0);
                 assert!(ui.get_notes_folder().is_empty() && !ui.get_notes_has_note());
@@ -539,6 +547,8 @@ fn main() {
             }
             14 => {
                 assert_eq!((ui.get_summary().as_str(), ui.get_summarizing().as_str()), ("They met [[Strahd]].", ""));
+                let speaker = |i| ui.get_transcript().row_data(i).unwrap().speaker;
+                assert_eq!((speaker(1).as_str(), speaker(3).as_str()), ("GM as Rahadin", "GM"));
                 ui.set_tab(3);
                 assert_eq!(ui.get_messages().row_data(1).unwrap().text, "You promised her help");
                 assert!(ui.get_backup_status().starts_with("Up to date at "), "{}", ui.get_backup_status());

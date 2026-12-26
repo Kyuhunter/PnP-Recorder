@@ -7,6 +7,8 @@ use crate::turns::{find_turns, seconds};
 #[derive(Clone, Debug, PartialEq)]
 pub struct Speaker {
     pub name: String,
+    /// The name with their role.
+    pub label: String,
     /// Their first track.
     pub track: usize,
     pub seconds: f64,
@@ -24,7 +26,7 @@ pub fn speakers(session: &Session, peaks: &[Vec<u16>]) -> Vec<Speaker> {
         let name = session.speaker(track);
         match speakers.iter_mut().find(|speaker| speaker.name == name) {
             Some(speaker) => speaker.seconds += time,
-            None => speakers.push(Speaker { name: name.into(), track: i, seconds: time, share: 0.0 }),
+            None => speakers.push(Speaker { name: name.into(), label: session.label(track), track: i, seconds: time, share: 0.0 }),
         }
     }
     let all: f64 = speakers.iter().map(|speaker| speaker.seconds).sum();

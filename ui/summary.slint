@@ -44,6 +44,8 @@ export component SummaryDialog inherits Window {
     in-out property <string> instructions;
     in-out property <bool> previous;
     in property <bool> has-previous;
+    in-out property <bool> npcs;
+    in property <bool> has-npcs;
     in property <bool> has-notes;
     in property <bool> replaces;
     callback change;
@@ -71,6 +73,7 @@ export component SummaryDialog inherits Window {
     Label { text: "What the summary should contain:"; }
     TextEdit { vertical-stretch: 1; min-height: 50px; preferred-height: 150px; text <=> root.instructions; wrap: word-wrap; }
     if root.has-previous: CheckBox { text: "Include the summary of the session before"; checked <=> root.previous; }
+    if root.has-npcs: CheckBox { text: "Also note in the transcript which NPCs the game master speaks as"; checked <=> root.npcs; }
     Label {
         text: (root.here ? "Everything stays on this computer."
             : "The transcript, your notes for this session" + (root.has-notes ? ", the names of your pages" : "")

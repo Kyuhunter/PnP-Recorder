@@ -101,6 +101,10 @@ pub fn names_of(sessions: &[Session], campaign: &str, about: &summary::About, us
         add(track.name.trim_end_matches(OWN));
     }
     add(name);
+    if let Some((character, false)) = known.map(|(session, track)| session.role(track)) && !character.is_empty() {
+        add(character);
+        return names;
+    }
     // Such as "Ben plays Thorin". Whatever else is said there may be a secret, and anyone
     // can call themselves anything in Discord.
     for part in about.characters.split(['\n', ',', ';', '.']) {

@@ -27,7 +27,7 @@ export struct SourceItem {
 }
 
 export struct SessionItem { title: string, details: string, kept: bool }
-export struct TrackItem { name: string, default-name: string, color: color, volume: float, muted: bool }
+export struct TrackItem { name: string, default-name: string, color: color, volume: float, muted: bool, character: string, gm: bool }
 export struct MarkerItem { time: string, text: string, fraction: float }
 export struct Tick { fraction: float, label: string }
 
@@ -220,6 +220,8 @@ export component AppWindow inherits Window {
     callback move-closed(bool);
     in-out property <bool> correct-asking;
     in property <string> correct-line;
+    in-out property <bool> correct-gm;
+    in-out property <string> correct-npc;
     in-out property <string> correct-text;
     in-out property <string> correct-from;
     in-out property <string> correct-to;
@@ -254,6 +256,8 @@ export component AppWindow inherits Window {
     callback add-pages;
     in-out property <string> summary-instructions;
     in-out property <bool> summary-previous;
+    in-out property <bool> summary-npcs;
+    in property <bool> summary-has-npcs;
     in property <bool> summary-has-previous;
     callback summary-edited(string);
     callback open-summary;
@@ -421,6 +425,8 @@ export component AppWindow inherits Window {
     callback select-session(int);
     callback edited(string, string);
     callback rename-track(int, string);
+    callback set-character(int, string);
+    callback set-gm(int, bool);
     callback set-volume(int, float);
     callback set-muted(int, bool);
     callback seek-view(float);
@@ -1002,7 +1008,7 @@ export component AppWindow inherits Window {
                         content-height: root.ruler + root.lane * max(1, root.tracks.length);
                         HorizontalLayout {
                             VerticalLayout {
-                                width: 220px;
+                                width: 320px;
                                 padding-top: root.ruler;
                                 alignment: start;
                                 for track[i] in root.tracks: HorizontalLayout {
@@ -1014,11 +1020,28 @@ export component AppWindow inherits Window {
                                     Rectangle { width: 4px; background: track.color; }
                                     VerticalLayout {
                                         spacing: 4px;
-                                        NameField {
-                                            text: track.name;
-                                            default: track.default-name;
-                                            edited(text) => { root.rename-track(i, text); }
-                                            done => { keys.focus(); }
+                                        HorizontalLayout {
+                                            spacing: 6px;
+                                            NameField {
+                                                width: 146px;
+                                                text: track.name;
+                                                default: track.default-name;
+                                                edited(text) => { root.rename-track(i, text); }
+                                                done => { keys.focus(); }
+                                            }
+                                            if !track.gm: NameField {
+                                                width: 146px;
+                                                text: track.character;
+                                                default: "Character";
+                                                edited(text) => { root.set-character(i, text); }
+                                                done => { keys.focus(); }
+                                            }
+                                            if track.gm: Text {
+                                                width: 146px;
+                                                text: "Game master";
+                                                color: Palette.foreground;
+                                                vertical-alignment: center;
+                                            }
                                         }
                                         HorizontalLayout {
                                             spacing: 6px;
@@ -1041,6 +1064,11 @@ export component AppWindow inherits Window {
                                                 font-size: 11px;
                                                 vertical-alignment: center;
                                                 horizontal-alignment: right;
+                                            }
+                                            CheckBox {
+                                                text: "GM";
+                                                checked: track.gm;
+                                                toggled => { root.set-gm(i, self.checked); keys.focus(); }
                                             }
                                         }
                                     }
@@ -1291,6 +1319,8 @@ export component AppWindow inherits Window {
         instructions <=> root.summary-instructions;
         previous <=> root.summary-previous;
         has-previous: root.summary-has-previous;
+        npcs <=> root.summary-npcs;
+        has-npcs: root.summary-has-npcs;
         has-notes: root.notes-folder != "";
         replaces: root.summary != "";
         done(confirmed) => { root.summary-closed(confirmed); keys.focus(); }
@@ -1337,6 +1367,8 @@ export component AppWindow inherits Window {
     if root.correct-asking: CorrectDialog {
         line: root.correct-line;
         text <=> root.correct-text;
+        gm: root.correct-gm;
+        npc <=> root.correct-npc;
         from <=> root.correct-from;
         to <=> root.correct-to;
         found: root.correct-found;

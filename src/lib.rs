@@ -19,6 +19,7 @@ pub mod import;
 pub mod lookup;
 pub mod notebook;
 pub mod notes;
+pub mod npcs;
 pub mod player;
 pub mod players;
 pub mod privacy;

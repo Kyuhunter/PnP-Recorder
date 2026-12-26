@@ -5,6 +5,8 @@ import { Label, Window } from "summary.slint";
 export component CorrectDialog inherits Window {
     in property <string> line; // when it was said and by whom. Empty: only words
     in-out property <string> text;
+    in property <bool> gm; // the game master said it
+    in-out property <string> npc;
     in-out property <string> from;
     in-out property <string> to;
     in property <string> found;
@@ -19,6 +21,11 @@ export component CorrectDialog inherits Window {
     if root.line != "": Label { text: root.line; font-weight: 700; }
     if root.line != "": TextEdit { height: 90px; text <=> root.text; wrap: word-wrap; }
     if root.line != "": Label { text: "Leave it empty to remove the line."; opacity: 0.7; }
+    if root.line != "" && root.gm: HorizontalLayout {
+        spacing: 8px;
+        Label { text: "The game master speaks as:"; vertical-alignment: center; }
+        LineEdit { horizontal-stretch: 1; text <=> root.npc; placeholder-text: "Nobody, such as when describing"; }
+    }
     Label { text: "Replace a word or name in the whole session:"; font-weight: 700; }
     HorizontalLayout {
         spacing: 8px;

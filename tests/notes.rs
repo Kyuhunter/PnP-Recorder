@@ -109,7 +109,7 @@ fn pages_give_names_and_material() {
     assert!(with_pages("[[Nobody]]", Some(&root), "Curse: Strahd").unwrap_err().contains("“Nobody”"));
     assert_eq!(with_pages("[[Nobody]]", None, "").unwrap(), "[[Nobody]]");
 
-    let line = |speaker: &str, text: &str| Line { start: 0.0, end: 1.0, speaker: speaker.into(), track: String::new(), text: text.into() };
+    let line = |speaker: &str, text: &str| Line { npc: String::new(), start: 0.0, end: 1.0, speaker: speaker.into(), track: String::new(), text: text.into() };
     let lines = [line("Thorin", "Hello."), line("Thorin", "Who is there?"), line("Ana", "Me.")];
     let pages = names(&root, "Curse: Strahd");
     let material = Material { system: "", session: &first, lines: &lines, instructions: "Rhyme", setting: "Gothic", previous: "", pages: Some(&pages) };
@@ -189,10 +189,10 @@ fn questions_find_what_fits() {
     fs::write(folder.join("Villain.md"), "---\nprivate: true\n---\nBen's father").unwrap();
     pnp_recorder::summary::save(&second.folder, "The group promised to protect Ireena.").unwrap();
     // Long small talk, with one passage that matters.
-    let mut lines: Vec<_> = (0..4000).map(|i| Line { start: f64::from(i), end: f64::from(i) + 1.0, speaker: "Ana".into(),
+    let mut lines: Vec<_> = (0..4000).map(|i| Line { npc: String::new(), start: f64::from(i), end: f64::from(i) + 1.0, speaker: "Ana".into(),
         track: String::new(), text: "Und dann würfeln wir noch einmal zusammen".into() }).collect();
     lines[2000].text = "Wir haben dem Müller versprochen, die Mühle zu reparieren".into();
-    fs::write(first.folder.join("transcript.json"), serde_json::to_vec(&Transcript { lines, ..Default::default() }).unwrap()).unwrap();
+    fs::write(first.folder.join("transcript.json"), serde_json::to_vec(&Transcript { npcs: false, lines, ..Default::default() }).unwrap()).unwrap();
 
     let mut question = Question { library: root.join("../library"), notes: Some(root.clone()), player: false, campaign: "Curse: Strahd".into(),
         about: "Gothic".into(), before: Vec::new(), text: "Was war mit der Mühlen-Sache?".into() };
@@ -381,12 +381,12 @@ fn searches_find_more_than_the_same_words() {
     let question = |text: &str| Question { library: root.join("../library"), notes: None, player: false, campaign: "Curse: Strahd".into(),
         about: String::new(), before: Vec::new(), text: text.into() };
     assert!(search_prompt(&question("Wer hat uns verraten?")).is_none(), "there is nothing to choose from");
-    let mut lines: Vec<_> = (0..4000).map(|i| Line { start: f64::from(i), end: f64::from(i) + 1.0, speaker: "Ana".into(),
+    let mut lines: Vec<_> = (0..4000).map(|i| Line { npc: String::new(), start: f64::from(i), end: f64::from(i) + 1.0, speaker: "Ana".into(),
         track: String::new(), text: "Und dann würfeln wir noch einmal zusammen".into() }).collect();
     lines[1000].text = "An der alten Wassermühle liegt ein Toter".into();
     lines[2000].text = "Es gibt drei Schlösser im Tal".into();
     lines[3000].text = "Für etwas Gold verkaufte Ismark die Gruppe".into();
-    fs::write(second.folder.join("transcript.json"), serde_json::to_vec(&Transcript { lines, ..Default::default() }).unwrap()).unwrap();
+    fs::write(second.folder.join("transcript.json"), serde_json::to_vec(&Transcript { npcs: false, lines, ..Default::default() }).unwrap()).unwrap();
     let finds = |text: &str, suggested: &str, wanted: &str| prompt(&question(text), suggested).unwrap().0.user.contains(wanted);
     assert!(finds("Was ist bei der Mühle?", "", "Wassermühle"), "a part of a word");
     assert!(finds("Wo steht das Schloss?", "", "drei Schlösser"), "another form");

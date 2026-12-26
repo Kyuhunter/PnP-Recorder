@@ -16,6 +16,9 @@ use slint::{ComponentHandle, ModelRc, SharedString, VecModel, Window};
 const RATE: f64 = 20.0;
 const CAMPAIGN: &str = "The Salt Crown";
 const PEOPLE: [&str; 4] = ["Dana", "Ana", "Ben", "Cleo"];
+const LABELS: [&str; 4] = ["Dana (GM)", "Ana (Mira)", "Ben (Thorin)", "Cleo (Wren)"];
+const SPOKEN: [&str; 4] = ["GM", "Mira", "Thorin", "Wren"];
+const CHARACTERS: [&str; 4] = ["", "Mira", "Thorin", "Wren"];
 const LINES: [(usize, &str); 12] = [
     (0, "The tide has gone out, and the door of the lighthouse stands open."),
     (2, "I hold my lantern up. Is anyone in there?"),
@@ -73,11 +76,11 @@ fn fill(library: &Path) {
                 to_half(loud * (0.35 + 0.65 * random())).to_le_bytes()
             }).collect();
             std::fs::write(session.folder.join(file.replace("flac", "peaks")), peaks).unwrap();
-            session.tracks.push(Track::new(name, file, discord_identity(i as u64)));
+            session.tracks.push(Track { character: CHARACTERS[i].into(), gm: i == 0, ..Track::new(name, file, discord_identity(i as u64)) });
         }
         summary::save(&session.folder, SUMMARY).unwrap();
         let lines: Vec<_> = LINES.iter().enumerate().map(|(i, (who, text))| json!({"start": 848.0 + 7.0 * i as f64, "end": 854.0 + 7.0 * i as f64,
-            "speaker": PEOPLE[*who], "track": format!("{}.flac", PEOPLE[*who].to_lowercase()), "text": text})).collect();
+            "speaker": SPOKEN[*who], "track": format!("{}.flac", PEOPLE[*who].to_lowercase()), "text": text})).collect();
         std::fs::write(session.folder.join("transcript.json"), json!({"model": "Whisper small", "lines": lines}).to_string()).unwrap();
         session.save().unwrap();
     }
@@ -142,7 +145,7 @@ fn main() {
         ui.set_bot_status("in the call".into());
         ui.set_bot_channels(list(vec!["Table (4)".into()]));
         ui.set_bot_channel(0);
-        ui.set_players(list(vec![source("", "Ana", "", true, 0.05), source("", "Ben", "", true, 0.7), source("", "Cleo", "", true, 0.0)]));
+        ui.set_players(list(vec![source("", LABELS[1], "", true, 0.05), source("", LABELS[2], "", true, 0.7), source("", LABELS[3], "", true, 0.0)]));
         ui.set_recording(true);
         ui.set_discord_locked(true);
         ui.set_clock("1:20:41".into());
@@ -181,7 +184,7 @@ fn main() {
         ui.set_panel(1);
         ui.set_transcript(list(LINES.iter().enumerate().map(|(i, (who, text))| {
             let (r, g, b) = [(76, 141, 255), (47, 158, 120), (229, 140, 50), (180, 100, 220)][*who];
-            LineItem { time: format!("0:{}:{:02}", 14 + (8 + 7 * i) / 60, (8 + 7 * i) % 60).as_str().into(), speaker: PEOPLE[*who].into(),
+            LineItem { time: format!("0:{}:{:02}", 14 + (8 + 7 * i) / 60, (8 + 7 * i) % 60).as_str().into(), speaker: SPOKEN[*who].into(),
                 color: slint::Color::from_rgb_u8(r, g, b), text: (*text).into() }
         }).collect()));
         shot("review");

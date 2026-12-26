@@ -61,6 +61,7 @@ for session in sessions: # the second time, the bot crashed after starting both 
     assert [t["name"] for t in session["tracks"]] == ["zz-last", "Ben", "Ana (Discord)"], session
     # The second session got the name that was given in the first one.
     assert [t.get("renamed") for t in session["tracks"]] == [None, "Thorin", None], session
+    assert [(t.get("character"), t.get("gm")) for t in session["tracks"]] == [(None, None), ("Oakenfist", None), (None, True)], session
 files = lambda pattern: sorted(p.rsplit("/", 1)[1] for p in glob.glob(pattern))
 first, second = sorted(glob.glob(sys.argv[1] + "/*"))
 assert files(first + "/*.flac") == files(first + "/*.pnpa") == [] and len(files(first + "/*.peaks")) == 3, files(first + "/*")
@@ -79,7 +80,7 @@ assert list(secrets.values()) == ["sk-secret"] and "api.groq.com" in list(secret
 notes = sorted(glob.glob(sys.argv[1] + "/../notes/Curse of Strahd/Sessions/*.md"))
 assert len(notes) == 2, notes # the second one was written when the recording stopped
 note = open(notes[0]).read()
-assert "**Players:** Thorin, Ana" in note and "They met [[Strahd]]." in note and "- 0:00:0" in note, note
+assert "**Players:** Thorin ([[Oakenfist]]), Ana (GM)" in note and "They met [[Strahd]]." in note and "- 0:00:0" in note, note
 pages = sys.argv[1] + "/../notes/Curse of Strahd/"
 strahd, ireena = open(pages + "Strahd.md").read(), open(pages + "Characters/Ireena.md").read()
 assert strahd.startswith("Counts are vampires\n\n## [[Curse of Strahd 7 - ") and strahd.endswith("]]\n\nInvited the group\n"), strahd

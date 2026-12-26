@@ -30,7 +30,7 @@ use crate::remote::{Now, Reply, Server, Wish};
 use crate::service_key;
 use crate::after::{After, Step};
 use crate::pages::Thread;
-use crate::{backup, check, costs, discord, guard, import, notes, recap, settings, statistics, threads, turns};
+use crate::{backup, check, costs, discord, guard, import, notes, npcs, recap, settings, statistics, threads, turns};
 use crate::watch::{self, State, Watch};
 use crate::summary;
 use crate::vault::{self, Conversion, Encryption, Key, Store};
@@ -733,10 +733,9 @@ impl App {
                 if let Some(recording) = &mut self.recording {
                     let identity = discord_identity(user);
                     let default = if own { format!("{name}{OWN}") } else { name.clone() };
-                    let renamed = recording.session.usual_name(&identity, &default);
-                    shown = renamed.clone().unwrap_or(name);
-                    recording.session.tracks.push(Track { renamed, muted: own && mic,
-                        ..Track::new(&default, file, identity) });
+                    let track = recording.session.with_usual(Track::new(&default, file, identity));
+                    shown = recording.session.label(&track);
+                    recording.session.tracks.push(Track { muted: own && mic, ..track });
                     self.save_recording();
                 }
                 self.bot.players.push(Voice { name: shown, own, peak: 0.0, shown_level: 0.0 });
@@ -1526,7 +1525,7 @@ impl App {
                 let (r, g, b) = COLORS[i % COLORS.len()];
                 let name = if track.mic && !s.recorder.is_empty() { s.speaker(track) } else { track.shown_name() };
                 TrackItem { name: name.into(), default_name: track.name.as_str().into(), color: Color::from_rgb_u8(r, g, b),
-                    volume: track.volume, muted: track.muted }
+                    volume: track.volume, muted: track.muted, character: s.role(track).0.into(), gm: s.role(track).1 }
             }).collect()
         }));
         self.show_markers();
@@ -1782,11 +1781,15 @@ impl App {
             return self.message(FORBIDDEN, &error);
         }
         let name = summary::SERVICES.iter().find(|s| s.1 == choices.url).map_or(&*choices.url, |s| s.0);
-        let cost = self.summary_request(session).ok().and_then(|request| request.summary).map_or(String::new(), |prompt|
-            costs::estimate_text(&choices.url, &choices.model, prompt.system.len() + prompt.user.len()));
+        let cost = self.summary_request(session).ok().map_or(String::new(), |request| {
+            let long = request.summary.iter().chain(&request.npcs).map(|prompt| prompt.system.len() + prompt.user.len()).sum();
+            costs::estimate_text(&choices.url, &choices.model, long)
+        });
         window.set_summary_how(format!("{name}, {}{}{cost}", choices.model, if cost.is_empty() { "" } else { "." }).into());
         window.set_summary_instructions(choices.instructions.as_str().into());
         window.set_summary_previous(choices.previous);
+        window.set_summary_npcs(choices.npcs);
+        window.set_summary_has_npcs(Transcript::load_for(session).ok().flatten().is_some_and(|t| npcs::wanted(&t)));
         window.set_summary_has_previous(!self.previous_summary(session).is_empty());
         self.show_about();
         window.set_summary_asking(true);
@@ -1796,6 +1799,7 @@ impl App {
     pub fn keep_summary_texts(&mut self) {
         let window = self.window();
         self.settings.summary.previous = window.get_summary_previous();
+        self.settings.summary.npcs = window.get_summary_npcs();
         let instructions = window.get_summary_instructions();
         if !instructions.trim().is_empty() {
             self.settings.summary.instructions = instructions.trim().into();
@@ -1811,6 +1815,7 @@ impl App {
         let mut choices = summary::Choices {
             instructions: window.get_summary_instructions().trim().into(),
             previous: window.get_summary_previous(),
+            npcs: window.get_summary_npcs(),
             ..self.settings.summary.clone()
         };
         if choices.instructions.is_empty() {
@@ -1843,11 +1848,14 @@ impl App {
         let setting = notebook::with_pages(&text, root, campaign)?;
         let pages = root.map(|root| notebook::names(root, campaign));
         let previous = if choices.previous { self.previous_summary(session) } else { String::new() };
-        let lines = Transcript::load(&session.folder).unwrap_or_default().lines;
+        let transcript = Transcript::load_for(session).map_err(|e| format!("Can't save the transcript: {e}"))?.unwrap_or_default();
+        let npcs = (choices.npcs && npcs::wanted(&transcript))
+            .then(|| npcs::prompt(&transcript, &setting, pages.as_deref().unwrap_or_default()));
+        let lines = transcript.lines;
         let prompt = summary::prompt(&summary::Material { system: &choices.system, session, lines: &lines,
             instructions: &choices.instructions, setting: &setting, previous: &previous, pages: pages.as_deref() });
         Ok(Request { privacy: self.settings.privacy, session: session.folder.clone(), engine: choices.engine(), language: String::new(),
-            audio_keys: Vec::new(), names: Vec::new(), summary: Some(prompt), pages: false, question: None, reply: None, corrections: Vec::new() })
+            npcs, audio_keys: Vec::new(), names: Vec::new(), summary: Some(prompt), pages: false, question: None, reply: None, corrections: Vec::new() })
     }
 
     fn start_summary(&mut self, request: &Request) {
@@ -1958,7 +1966,7 @@ impl App {
         }
         let prompt = recap::prompt(kind, campaign, &about, &sessions, &threads, &pages, &wishes);
         let request = Request { privacy: self.settings.privacy, session: folder.clone(), engine: self.settings.summary.engine(), language: String::new(),
-            audio_keys: Vec::new(), names: Vec::new(), summary: Some(prompt), pages: false, question: None, reply: Some(kind.costs().into()), corrections: Vec::new() };
+            npcs: None, audio_keys: Vec::new(), names: Vec::new(), summary: Some(prompt), pages: false, question: None, reply: Some(kind.costs().into()), corrections: Vec::new() };
         *(if kind == Look::Preparation { &mut self.settings.preparation_wishes } else { &mut self.settings.recap_wishes }) = wishes;
         self.save_settings();
         match Job::start(&request) {
@@ -2093,12 +2101,16 @@ impl App {
         if !ask::has_material(&self.library, &campaign) && self.settings.notes.is_none() {
             return self.message("Nothing to look at yet", "This campaign has no transcripts, summaries or notes so far.");
         }
-        let question = Question { library: self.library.clone(), notes: self.settings.notes.clone(),
-            about: self.settings.campaign_about.get(&campaign).map_or(String::new(), summary::About::text),
+        let mut about = self.settings.campaign_about.get(&campaign).map_or(String::new(), summary::About::text);
+        // Transcripts only have the names of characters, but people may ask about players.
+        if let Some(session) = Session::list(&self.library).iter().find(|s| Self::campaign_name(s) == campaign && s.has_roles()) {
+            about += &format!("\n\nPlayers in the latest session:\n{}", session.cast());
+        }
+        let question = Question { library: self.library.clone(), notes: self.settings.notes.clone(), about: about.trim().into(),
             before: self.asked.get(&campaign).into_iter().flatten().map(|(exchange, _)| exchange.clone()).collect(),
             player: false, campaign: campaign.clone(), text: text.clone() };
         let request = Request { privacy: self.settings.privacy, session: self.library.clone(), engine: self.settings.summary.engine(), language: String::new(),
-            audio_keys: Vec::new(), names: Vec::new(), summary: None, pages: false, question: Some(question), reply: None, corrections: Vec::new() };
+            npcs: None, audio_keys: Vec::new(), names: Vec::new(), summary: None, pages: false, question: Some(question), reply: None, corrections: Vec::new() };
         match Job::start(&request) {
             Ok(job) => {
                 self.asked_campaign = Some(campaign); // stays, even if another one is recorded for
@@ -2127,6 +2139,7 @@ impl App {
                     self.cancel_question();
                     self.message("No answer", &text);
                 }
+                transcript::Report::Note { .. } => {} // only for summaries
                 transcript::Report::Finished => {}
             }
         }
@@ -2358,7 +2371,7 @@ impl App {
         let question = Question { library: self.library.clone(), notes: self.settings.notes.clone(), about: String::new(),
             player: true, before: Vec::new(), campaign: asked.campaign.clone(), text: asked.text.clone() };
         let request = Request { privacy: self.settings.privacy, session: self.library.clone(), engine: self.settings.summary.engine(), language: String::new(),
-            audio_keys: Vec::new(), names: Vec::new(), summary: None, pages: false, question: Some(question), reply: None,
+            npcs: None, audio_keys: Vec::new(), names: Vec::new(), summary: None, pages: false, question: Some(question), reply: None,
             corrections: Vec::new() };
         match Job::start(&request) {
             Ok(job) => self.chat.asking = Some((asked, job)),
@@ -2438,7 +2451,7 @@ impl App {
         let material = summary::Material { system: "", session, lines: &lines, instructions: "", setting: &setting,
             previous: "", pages: Some(&names) };
         let request = Request { privacy: self.settings.privacy, session: session.folder.clone(), engine: choices.engine(), language: String::new(),
-            audio_keys: Vec::new(), summary: Some(pages::prompt(&material, &summary, &found, &threads)), names: threads, pages: true, question: None, reply: None, corrections: Vec::new() };
+            npcs: None, audio_keys: Vec::new(), summary: Some(pages::prompt(&material, &summary, &found, &threads)), names: threads, pages: true, question: None, reply: None, corrections: Vec::new() };
         let list = found.iter().map(|page| page.name.as_str()).collect::<Vec<_>>().join(", ");
         Ok((request, list))
     }
@@ -2517,7 +2530,7 @@ impl App {
         names.extend(sorting.sorted.pages.iter().map(|page| page.name.clone()));
         let prompt = pages::sort_prompt(campaign, &sorting.about, &names, &sorting.batches[sorting.done]);
         let request = Request { privacy: self.settings.privacy, session: self.library.clone(), engine: self.settings.summary.engine(), language: String::new(),
-            audio_keys: Vec::new(), names: Vec::new(), summary: Some(prompt), pages: false, question: None, reply: Some("imports".into()),
+            npcs: None, audio_keys: Vec::new(), names: Vec::new(), summary: Some(prompt), pages: false, question: None, reply: Some("imports".into()),
             corrections: Vec::new() };
         match Job::start(&request) {
             Ok(job) => self.sorting.as_mut().unwrap().job = Some(job),
@@ -2748,7 +2761,7 @@ impl App {
         let longest = speakers.first().map_or(0.0, |speaker| speaker.seconds).max(0.001);
         let items: Vec<_> = speakers.iter().map(|speaker| {
             let (r, g, b) = COLORS[speaker.track % COLORS.len()];
-            SpeakerItem { name: speaker.name.as_str().into(), time: format_time(speaker.seconds).into(),
+            SpeakerItem { name: speaker.label.as_str().into(), time: format_time(speaker.seconds).into(),
                 share: format!("{:.0} %", speaker.share * 100.0).into(), fraction: (speaker.seconds / longest) as f32,
                 color: Color::from_rgb_u8(r, g, b) }
         }).collect();
@@ -2799,6 +2812,9 @@ impl App {
         let line = usize::try_from(index).ok().and_then(|i| self.line_model.row_data(i));
         self.correcting = line.as_ref().map(|_| index as usize);
         window.set_correct_line(line.as_ref().map_or(String::new(), |l| format!("{} {}", l.time, l.speaker)).into());
+        let said = self.correcting.zip(self.current_folder()).and_then(|(i, folder)| Transcript::load(&folder)?.lines.into_iter().nth(i));
+        window.set_correct_gm(said.as_ref().is_some_and(npcs::by_gm));
+        window.set_correct_npc(said.map_or(String::new(), |line| line.npc).into());
         window.set_correct_text(line.map_or_else(Default::default, |l| l.text));
         window.set_correct_from("".into());
         window.set_correct_to("".into());
@@ -2833,7 +2849,14 @@ impl App {
         let Ok(Some(mut transcript)) = Transcript::load_for(session) else { return };
         if let Some(line) = line.filter(|i| *i < transcript.lines.len()) {
             let text = window.get_correct_text().split_whitespace().collect::<Vec<_>>().join(" ");
-            if text.is_empty() { drop(transcript.lines.remove(line)) } else { transcript.lines[line].text = text }
+            if text.is_empty() {
+                transcript.lines.remove(line);
+            } else {
+                transcript.lines[line].text = text;
+                if window.get_correct_gm() {
+                    transcript.lines[line].npc = npcs::clean(&window.get_correct_npc());
+                }
+            }
         }
         let (from, to) = (window.get_correct_from().trim().to_owned(), window.get_correct_to().trim().to_owned());
         let mut result = Ok(());
@@ -2916,7 +2939,12 @@ impl App {
     fn transcribe_request(&self, session: &Session) -> Request {
         let choices = &self.settings.transcribe;
         let mut corrections = Vec::new();
-        let mut names: Vec<String> = session.people().into_iter().map(Into::into).collect();
+        let mut names: Vec<String> = Vec::new();
+        for name in session.roles().into_iter().flat_map(|(name, character, _)| [name, character]) {
+            if !name.is_empty() && !names.iter().any(|n| n == name) {
+                names.push(name.into());
+            }
+        }
         if let Some(about) = self.settings.campaign_about.get(Self::campaign_name(session)) {
             corrections = about.corrections();
             // What was corrected before is likely to be said again.
@@ -2931,7 +2959,7 @@ impl App {
             names.extend(notebook::names(root, &campaign.name));
         }
         Request { privacy: self.settings.privacy, session: session.folder.clone(), engine: choices.engine(), language: choices.language.clone(),
-            audio_keys: vault::known_keys(), summary: None, names, pages: false, question: None, reply: None, corrections }
+            npcs: None, audio_keys: vault::known_keys(), summary: None, names, pages: false, question: None, reply: None, corrections }
     }
 
     pub fn cancel_transcribe(&mut self) {
@@ -2975,6 +3003,7 @@ impl App {
                         self.summary = None; // edits of the one that was replaced
                         self.window().set_summary(summary::load(&folder).into());
                         self.show_approval();
+                        self.show_transcript(); // it may tell now whom the game master speaks as
                     }
                     self.update_note(&folder, NoteMode::Add);
                 }
@@ -2988,6 +3017,7 @@ impl App {
                     self.show_transcript();
                 }
                 transcript::Report::Answer { .. } => {} // only for questions
+                transcript::Report::Note { text } => self.message("The transcript doesn't tell whom the game master speaks as", &text),
                 transcript::Report::Failed { text } => {
                     let what = if self.job.as_ref().is_some_and(|job| job.pages) { "search for page news" }
                         else if self.job.as_ref().is_some_and(|job| job.summary) { "summary" } else { "transcription" };
@@ -3055,6 +3085,25 @@ impl App {
         if let Some(mut item) = self.track_model.row_data(index) {
             item.name = name.into(); // as typed, for when the field is shown again
             update_row(&self.track_model, index, item);
+        }
+        self.save_soon();
+        self.show_statistics();
+    }
+
+    /// Set whom someone plays, or whether they are the game master.
+    pub fn set_role(&mut self, index: usize, character: Option<&str>, gm: Option<bool>) {
+        let Some(session) = self.session() else { return };
+        let Some(track) = session.tracks.get(index) else { return };
+        let old = session.speaker(track).to_owned();
+        // What was entered is kept while they are the game master.
+        let (character, gm) = (character.unwrap_or(&track.character).to_owned(), gm.unwrap_or(session.role(track).1));
+        let changed = session.set_role(index, &character, gm);
+        self.renamed.entry(index).or_insert(old); // so that the transcript follows
+        for i in changed {
+            if let Some(mut item) = self.track_model.row_data(i) {
+                (item.character, item.gm) = (character.as_str().into(), gm); // as typed
+                update_row(&self.track_model, i, item);
+            }
         }
         self.save_soon();
         self.show_statistics();
@@ -4167,6 +4216,8 @@ fn connect(window: &AppWindow, app: &Shared) {
     on!(on_cleanup_edited, |app| app.cleanup_edited());
     on!(on_cleanup_closed, |app, confirmed| app.cleanup_closed(confirmed));
     on!(on_keep_audio_toggled, |app, keep| app.keep_audio(keep));
+    on!(on_set_character, |app, index, name| app.set_role(index as usize, Some(&name), None));
+    on!(on_set_gm, |app, index, on| app.set_role(index as usize, None, Some(on)));
     on!(on_rename_track, |app, index, name| app.rename_track(index as usize, &name));
     on!(on_summary_edited, |app, text| app.summary_edited(&text));
     on!(on_open_summary, |app| app.open_summary());
