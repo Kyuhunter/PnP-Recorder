@@ -306,6 +306,7 @@ fn main() {
                 assert!(ui.get_cleanup_asking());
                 click(299.0, 341.0); // the last choice
                 assert_eq!(ui.get_cleanup_mode(), 2);
+                assert!(ui.get_cleanup_wait());
                 shot("cleanup");
                 press(Key::Escape.into());
                 assert!(!ui.get_cleanup_asking() && ui.get_cleanup_summary() == "off");
@@ -395,6 +396,49 @@ fn main() {
                 ui.invoke_toggle_import(0, false);
                 assert_eq!(ui.get_import_chosen(), 2);
                 shot("import");
+                // A model can make pages of them instead.
+                ui.invoke_toggle_import(1, false);
+                ui.invoke_sort_import();
+                assert_eq!(ui.get_dialog_title(), "Can't include a page"); // the description needs one that is missing
+                press(Key::Return.into());
+                let missing = notes.join("Curse of Strahd/Nobody.md");
+                std::fs::write(&missing, "Here for now").unwrap();
+                ui.invoke_sort_import();
+                assert_eq!(ui.get_dialog_title(), "Let the model sort these notes?");
+                assert!(ui.get_dialog_text().contains("gets the text of 1 note,") && ui.get_dialog_text().contains("in 1 request."), "{}", ui.get_dialog_text());
+                shot("ask-sort");
+                press(Key::Escape.into());
+                assert!(ui.get_import_asking() && ui.get_sorting().is_empty());
+                ui.invoke_sort_import();
+                ui.invoke_dialog_closed(true);
+                assert!(!ui.get_import_asking() && ui.get_sorting() == "Sorting, part 1 of 1…");
+                for _ in 0..100 {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                    app.borrow_mut().tick();
+                    if ui.get_sorting().is_empty() { break; }
+                }
+                assert_eq!((ui.get_sorted(), ui.get_dialog_text().as_str()), (1, ""));
+                std::fs::remove_file(missing).unwrap();
+                shot("sorted");
+                ui.invoke_open_sorted();
+                assert!(ui.get_pages_asking() && ui.get_pages_old());
+                assert_eq!(ui.get_pages().row_data(0).unwrap().about, "new page, character");
+                shot("sorted-pages");
+                ui.invoke_add_pages();
+                assert_eq!((ui.get_sorted(), ui.get_dialog_text().as_str()), (0, "Saved 1 change."));
+                assert!(std::fs::read_to_string(notes.join("Curse of Strahd/Characters/Ismark.md")).unwrap().contains("## Old notes\n\nSold the group out"));
+                std::fs::remove_file(notes.join("Curse of Strahd/Characters/Ismark.md")).unwrap();
+                press(Key::Return.into());
+                ui.invoke_open_import();
+                app.borrow_mut().read_notes(vec![notes.with_file_name("old")]);
+                for _ in 0..100 {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                    app.borrow_mut().tick();
+                    if !ui.get_import_reading() { break; }
+                }
+                ui.set_import_split(true);
+                ui.invoke_change_import();
+                ui.invoke_toggle_import(0, false);
                 ui.invoke_import_notes();
                 assert_eq!((ui.get_dialog_title().as_str(), ui.get_dialog_text().as_str()), ("Your notes are imported", "2 pages added to Curse of Strahd."));
                 assert!(!ui.get_import_asking() && !notes.join("Curse of Strahd/The mill.md").exists());
@@ -624,10 +668,29 @@ fn main() {
                 shot("recap");
                 ui.set_recap_text("Changed by hand".into());
                 ui.invoke_close_recap();
-                ui.invoke_open_recap();
+                ui.invoke_open_recap(false);
                 assert_eq!((ui.get_recap_text().as_str(), ui.get_recap_wishes().as_str()), ("Changed by hand", "short"));
                 press(Key::Escape.into());
                 assert!(!ui.get_recap_asking());
+                ui.invoke_open_recap(true);
+                assert!(ui.get_recap_preparing() && ui.get_recap_text().is_empty() && ui.get_recap_wishes().is_empty());
+                ui.invoke_write_recap();
+                for _ in 0..100 {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                    app.borrow_mut().tick();
+                    if ui.get_recap_status().is_empty() { break; }
+                }
+                assert_eq!(ui.get_recap_text(), "## Where they are\n- With [[Strahd]]"); // links stay
+                shot("preparation");
+                ui.invoke_save_preparation();
+                assert_eq!(ui.get_dialog_title(), "It's in your notes");
+                let page = std::path::PathBuf::from(std::env::var("E2E_SHOTS").unwrap()).join("notes/Curse of Strahd/Preparation/Preparation 78.md");
+                assert!(std::fs::read_to_string(page).unwrap().contains("private: true"));
+                press(Key::Return.into());
+                press(Key::Escape.into());
+                ui.invoke_open_recap(false);
+                assert_eq!(ui.get_recap_text(), "Changed by hand"); // each has its own
+                press(Key::Escape.into());
             }
             16 => {
                 assert_eq!((ui.get_approval().as_str(), ui.get_approve_text().as_str()), ("Approved and posted in #recaps.", "Post again"));

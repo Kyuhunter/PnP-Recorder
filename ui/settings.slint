@@ -186,6 +186,10 @@ export component SettingsPage inherits ScrollView {
     callback stop-notes;
     callback create-structure;
     callback import-notes;
+    in property <string> sorting;
+    in property <int> sorted;
+    callback cancel-sorting;
+    callback open-sorted;
     callback changed;
     callback service-selected(int);
     callback save-key;
@@ -242,7 +246,7 @@ export component SettingsPage inherits ScrollView {
                 }
                 Hint {
                     text: (root.backup-status == "" ? "" : root.backup-status + " ")
-                        + "Copies transcripts, summaries, notes and markers to a second folder, but no audio. The copies can be read by anyone who can open that folder.";
+                        + "Copies transcripts, summaries, notes and markers, and the pages and descriptions of your campaigns, to a second folder, but no audio. The copies can be read by anyone who can open that folder.";
                 }
 
                 Heading { text: "After a recording"; }
@@ -287,7 +291,7 @@ export component SettingsPage inherits ScrollView {
                     Rectangle { }
                 }
                 Hint {
-                    text: "Choose a channel for each campaign under Edit… next to it. Approved summaries are posted there, and players can use /summary and /ask. Questions go to the service for summaries and cost as much as in the Ask tab. Players only get answers from approved summaries, notes of those sessions that aren't private, and pages with the property “shared: true”. One person can ask a third of the questions per day. The app has to be open.";
+                    text: "Choose a channel for each campaign under Edit… next to it. Approved summaries are posted there, and players can use /summary, /ask and /recap, which tells them about their own character. Questions go to the service for summaries and cost as much as in the Ask tab. Players only get answers from approved summaries, notes of those sessions that aren't private, and pages with the property “shared: true”. One person can ask a third of the questions per day. The app has to be open.";
                 }
 
                 Heading { text: "Notes in Obsidian"; }
@@ -305,7 +309,11 @@ export component SettingsPage inherits ScrollView {
                 }
                 if root.notes-folder != "": Setting {
                     name: "Old notes";
-                    Value { text: "Turn files you already have into pages"; }
+                    Value {
+                        text: root.sorting != "" ? root.sorting : root.sorted > 0 ? "Suggested pages: " + root.sorted : "Turn files you already have into pages";
+                    }
+                    if root.sorting != "": Button { text: "Cancel"; clicked => { root.cancel-sorting(); } }
+                    if root.sorting == "" && root.sorted > 0: Button { text: "Decide…"; clicked => { root.open-sorted(); } }
                     Button { text: "Import…"; clicked => { root.import-notes(); } }
                 }
                 Hint {
@@ -403,6 +411,7 @@ export component SettingsPage inherits ScrollView {
 
                 Heading { text: "Shortcuts that work in every program"; }
                 Setting { name: "Meta+Shift+N"; Value { text: "Quick note, in a small window on top of the others"; } }
+                Setting { name: "Meta+Shift+F"; Value { text: "Look something up in the campaign's pages"; } }
                 Setting { name: "Meta+Shift+M"; Value { text: "Add a marker"; } }
                 Setting { name: "Meta+Shift+P"; Value { text: "Pause the recording, or go on"; } }
                 Setting {
@@ -411,8 +420,8 @@ export component SettingsPage inherits ScrollView {
                     if root.can-change-shortcuts: Button { text: "Change keys…"; clicked => { root.change-shortcuts(); } }
                 }
                 Hint {
-                    text: root.can-change-shortcuts ? "These are the default keys. If you change them in the system settings, this list stays the same. The app has to be open."
-                        : "The keys are set up for KDE. On other desktops, add shortcuts for the commands pnp-recorder note, marker, pause and record. The app has to be open.";
+                    text: root.can-change-shortcuts ? "These are the default keys. If you change them in the system settings, this list stays the same. Looking things up always works, the others only while the app is open."
+                        : "The keys are set up for KDE. On other desktops, add shortcuts for the commands pnp-recorder note, lookup, marker, pause and record. The app has to be open.";
                 }
 
                 Heading { text: "Costs"; }

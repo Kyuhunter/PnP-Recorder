@@ -318,7 +318,7 @@ fn open_threads_are_kept_in_a_list() {
 
 #[test]
 fn a_recap_looks_back_from_the_latest_summary() {
-    use pnp_recorder::recap;
+    use pnp_recorder::recap::{self, Kind};
     let (_, first, second) = setup("recap");
     let library = first.folder.parent().unwrap();
     let sessions = |running| recap::sessions(library, "Curse: Strahd", running);
@@ -330,10 +330,23 @@ fn a_recap_looks_back_from_the_latest_summary() {
     pnp_recorder::summary::save(&second.folder, "They hid.").unwrap();
     let (found, missing) = sessions(None);
     assert_eq!((found.len(), missing), (2, None));
-    let asked = recap::prompt("Curse", "A land", &found, &["Find him".into()], "short").user;
+    let asked = recap::prompt(Kind::Recap, "Curse", "A land", &found, &["Find him".into()], &[], "short").user;
     let at = |text: &str| asked.find(text).unwrap_or_else(|| panic!("{text} in {asked}"));
     assert!(at("A land") < at("They fled.") && at("They fled.") < at("<latest_session") && at("<latest_session") < at("They hid."));
     assert!(at("They hid.") < at("<open_threads>\nFind him") && at("Find him") < at("<wishes>\nshort"));
+
+    // The preparation also gets notes and pages, but not what is private.
+    let mut found = found;
+    found[0].notes = "- LOUD bells\n- a TRAP #private".into();
+    let page = pnp_recorder::notebook::Page { name: "Strahd".into(), text: "Proud".into() };
+    let look = |kind| recap::prompt(kind, "Curse", "", &found, &[], std::slice::from_ref(&page), "");
+    let asked = look(Kind::Preparation);
+    assert!(asked.user.contains("LOUD") && !asked.user.contains("TRAP") && asked.user.contains("<page name=\"Strahd\">\nProud\n"), "{}", asked.user);
+    assert!(asked.system.contains("game master") && !look(Kind::Recap).user.contains("Proud"));
+    let folder = &first.folder;
+    Kind::Preparation.save(folder, "Plan").unwrap();
+    Kind::Recap.save(folder, "Before").unwrap();
+    assert_eq!((Kind::Preparation.load(folder).as_str(), Kind::Recap.load(folder).as_str()), ("Plan", "Before"));
 }
 
 #[test]
@@ -391,4 +404,24 @@ fn searches_find_more_than_the_same_words() {
     assert!(asked.borrow()[0].contains("Wer hat uns") && !asked.borrow()[0].contains("Wassermühle") && asked.borrow()[1].contains("verkaufte Ismark"));
     assert_eq!(ask(Err("busy")), "Er");
     assert_eq!(answer(&question("Wer?"), &|_| Err("No credit".into())), Err("No credit".into()));
+}
+
+#[test]
+fn pages_are_looked_up() {
+    use pnp_recorder::lookup::{find, load};
+    let (root, ..) = setup("lookup");
+    let folder = root.join("Curse Strahd/Characters");
+    fs::create_dir_all(&folder).unwrap();
+    for (name, text) in [("Ismark", "---\nprivate: true\n---\nBrother of [[Ireena|her]]"), ("Müller Ismar", "Bakes"), ("Der Turm", "Ismark hid here. Ismark!"),
+        ("Inn", "Ismark drinks"), ("Schismarken", "x")] {
+        fs::write(folder.join(name.to_owned() + ".md"), text).unwrap();
+    }
+    let entries = load(&root, "Curse: Strahd");
+    let names = |query: &str| find(&entries, query).iter().map(|i| entries[*i].name.clone()).collect::<Vec<_>>();
+    assert_eq!(names("ISMARK "), ["Ismark", "Schismarken", "Der Turm", "Inn"]);
+    assert_eq!(names("ism"), ["Ismark", "Müller Ismar", "Schismarken", "Der Turm", "Inn"]);
+    assert_eq!(names("muller"), ["Müller Ismar"]);
+    assert!(names(" ").is_empty() && names("nobody").is_empty() && load(&root, "Other").is_empty());
+    let ismark = entries.iter().find(|entry| entry.name == "Ismark").unwrap();
+    assert!(ismark.private && ismark.text.starts_with("Brother of Ireena"), "{}", ismark.text);
 }

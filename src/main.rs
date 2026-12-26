@@ -5,6 +5,7 @@ use pnp_recorder::guard;
 use pnp_recorder::overlay;
 use pnp_recorder::pipewire::command;
 use pnp_recorder::remote::{self, Wish};
+use pnp_recorder::settings::Settings;
 use slint::ComponentHandle;
 
 static INTERRUPTED: AtomicBool = AtomicBool::new(false);
@@ -22,10 +23,18 @@ fn run_command(name: &str) -> Result<(), String> {
             let window = overlay::open(now, remote::ask).map_err(|e| e.to_string())?;
             return window.run().map_err(|e| e.to_string());
         }
+        "lookup" => {
+            // This needs neither a recording nor the app itself.
+            let settings = Settings::load();
+            let root = settings.notes.as_deref().ok_or("Choose a folder for notes in the settings of PnP Recorder first.")?;
+            let campaign = settings.campaign.as_deref().ok_or("Choose a campaign in PnP Recorder first.")?;
+            let window = overlay::look_up(root, campaign).map_err(|e| e.to_string())?;
+            return window.run().map_err(|e| e.to_string());
+        }
         "marker" => Wish::Marker { at: None, text: String::new() },
         "pause" => Wish::Pause,
         "record" => Wish::Record,
-        _ => return Err("Usage: pnp-recorder [note | marker | pause | record]".into()),
+        _ => return Err("Usage: pnp-recorder [note | lookup | marker | pause | record]".into()),
     };
     remote::ask(&wish).map(drop)
 }

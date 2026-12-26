@@ -20,6 +20,7 @@ export component ImportDialog inherits Window {
     callback toggled(int, bool);
     callback toggle-all(bool);
     callback add;
+    callback sort;
     title: "Import old notes";
     wide: 760px;
     Label { text: "Each file becomes a page of the campaign. Your files stay as they are, and pages that exist aren't changed. Markdown, text, Word (.docx), LibreOffice (.odt) and PDF files work."; }
@@ -48,6 +49,10 @@ export component ImportDialog inherits Window {
             : "The Ask tab, summaries and page updates can use these pages, and send parts of them to the service you chose for summaries. In Discord, players only see the ones with the property “shared: true”.";
         opacity: 0.7;
     }
+    if root.pages.length > 0 && !root.private: Label {
+        text: "Import adds the notes as they are. A model can instead collect what they say about each character, place and so on, and suggest pages.";
+        opacity: 0.7;
+    }
     if root.pages.length > 0: ListView {
         vertical-stretch: 1;
         min-height: 90px;
@@ -67,6 +72,7 @@ export component ImportDialog inherits Window {
             clicked => { root.toggle-all(root.chosen != root.pages.length); }
         }
         Rectangle { horizontal-stretch: 1; }
+        if root.pages.length > 0 && !root.private: Button { text: "Let a model sort them…"; enabled: root.chosen > 0; clicked => { root.sort(); } }
         if root.pages.length > 0: Button {
             text: "Import " + root.chosen + (root.chosen == 1 ? " page" : " pages");
             primary: true;

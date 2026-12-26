@@ -77,7 +77,7 @@ fn terms(text: &str) -> Vec<String> {
     terms
 }
 
-fn words(text: &str) -> impl Iterator<Item = String> {
+pub(crate) fn words(text: &str) -> impl Iterator<Item = String> {
     text.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty()).map(|word| {
         // Umlauts come and go with the form of a word, as in "Schloss" and "Schlösser".
         word.to_lowercase().chars().fold(String::new(), |mut word, c| {

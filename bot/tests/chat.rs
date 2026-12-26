@@ -80,7 +80,7 @@ fn commands_are_answered_and_summaries_posted() {
     assert_eq!(next(), Report::Channels { channels: vec![text_channel(13, "#locked"), text_channel(10, "#recaps")] });
     let (request, signed, body) = sent();
     assert_eq!((request.as_str(), signed), ("PUT /applications/42/commands", true));
-    assert_eq!((&body[0]["name"], &body[1]["name"]), (&json!("ask"), &json!("summary")));
+    assert_eq!((&body[0]["name"], &body[1]["name"], &body[2]["name"]), (&json!("ask"), &json!("recap"), &json!("summary")));
 
     // Not in every channel.
     orders.send(Order::Listen { channels: vec![10] }).unwrap();
@@ -88,6 +88,14 @@ fn commands_are_answered_and_summaries_posted() {
     events.send(command("70", "13", "ask", json!([{"name": "question", "value": "Who?"}]))).unwrap();
     let (request, _, body) = sent();
     assert_eq!((request.as_str(), &body["type"], &body["data"]["flags"]), ("POST /interactions/70/t70/callback", &json!(4), &json!(64)));
+
+    events.send(command("69", "10", "recap", json!([{"name": "character", "value": "Thorin"}]))).unwrap();
+    assert_eq!(sent().2, json!({"type": 5, "data": {"flags": 64}}), "only they see it");
+    let Report::Recap { id, user: 77, channel: 10, character, .. } = next() else { panic!("no recap") };
+    assert_eq!((id.as_str(), character.as_str()), ("69", "Thorin"));
+    orders.send(Order::Answer { id, text: "You fought.".into() }).unwrap();
+    let (request, _, body) = sent();
+    assert_eq!((request.as_str(), &body["flags"]), ("PATCH /webhooks/42/t69/messages/@original", &json!(68)));
 
     events.send(command("71", "10", "ask", json!([{"name": "question", "value": "Who is @everyone?"}]))).unwrap();
     assert_eq!(sent().2, json!({"type": 5}));

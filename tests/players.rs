@@ -148,3 +148,20 @@ fn a_channel_belongs_to_a_campaign() {
     assert_eq!(players::campaign_of(&channels, 1, Some("C")), Some("A"));
     assert_eq!(players::campaign_of(&channels, 3, None), None);
 }
+
+#[test]
+fn a_recap_knows_whose_it_is() {
+    use pnp_recorder::session::{Track, discord_identity};
+    let library = std::env::temp_dir().join(format!("pnp-own-recap-{}", std::process::id()));
+    let mut session = Session::create(&library, "", Some(Campaign { name: "Curse".into(), number: 1 })).unwrap();
+    session.tracks.push(Track { renamed: Some("Ben".into()), ..Track::new("xX_ben_Xx", "a.flac".into(), discord_identity(7)) });
+    let about = summary::About { characters: "Ben plays Thorin, a dwarf. Ireena is Tatyana\nCleo spielt Mira".into(), ..Default::default() };
+    let names = |campaign, user, name| players::names_of(std::slice::from_ref(&session), campaign, &about, user, name);
+    assert_eq!(names("Curse", 7, "ben"), ["Ben", "xX_ben_Xx", "Thorin"]);
+    assert_eq!(names("Curse", 8, "Cleo"), ["Cleo", "Mira"]);
+    assert_eq!(names("Curse", 8, "Ireena"), ["Ireena"], "that would tell a secret");
+    assert_eq!(names("Other", 7, "benny"), ["benny"]);
+    let asked = players::recap(&["A\n\nB".into(), "Thorin".into()]);
+    assert!(asked.starts_with("A B / Thorin: "), "{asked}");
+    fs::remove_dir_all(library).unwrap();
+}

@@ -123,7 +123,7 @@ pub fn estimate_speech(url: &str, model: &str, seconds: f64) -> String {
 #[derive(Serialize, Deserialize, Debug)]
 pub struct Entry {
     pub time: String,
-    /// "transcripts", "summaries", "page updates", "recaps" or "questions".
+    /// "transcripts", "summaries", "page updates", "recaps", "preparations", "imports" or "questions".
     pub what: String,
     pub host: String,
     pub model: String,

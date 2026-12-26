@@ -1,0 +1,99 @@
+import { Button, LineEdit, Palette, ScrollView } from "std-widgets.slint";
+
+// Finds a page while another program is in front.
+export component LookupWindow inherits Window {
+    in property <string> campaign;
+    in property <bool> empty; // the campaign has no pages
+    in-out property <string> query;
+    in property <[string]> names;
+    in property <int> current;
+    in property <string> text;
+    in property <bool> private;
+    callback search(string);
+    callback selected(int);
+    callback open;
+    callback cancel;
+    out property <bool> focused: field.has-focus;
+    title: "Look something up";
+    icon: @image-url("icon.svg");
+    no-frame: true;
+    always-on-top: true;
+    width: 760px;
+    height: 460px;
+    background: Palette.background;
+    forward-focus: field;
+    Rectangle { border-width: 2px; border-color: Palette.accent-background; }
+    FocusScope {
+        capture-key-pressed(event) => {
+            if (event.text == Key.Escape) { root.cancel(); return accept; }
+            if (event.text == Key.DownArrow) {
+                if (root.current + 1 < root.names.length) { root.selected(root.current + 1); }
+                return accept;
+            }
+            if (event.text == Key.UpArrow) {
+                if (root.current > 0) { root.selected(root.current - 1); }
+                return accept;
+            }
+            reject
+        }
+        VerticalLayout {
+            padding: 16px;
+            spacing: 10px;
+            field := LineEdit {
+                font-size: 17px;
+                text <=> root.query;
+                placeholder-text: "Name or word in " + root.campaign;
+                edited(text) => { root.search(text); }
+                accepted => { if (root.names.length > 0) { root.open(); } }
+            }
+            HorizontalLayout {
+                vertical-stretch: 1;
+                spacing: 14px;
+                if root.names.length > 0: VerticalLayout {
+                    width: 210px;
+                    alignment: start;
+                    for name[i] in root.names: Rectangle {
+                        height: 30px;
+                        border-radius: 4px;
+                        background: i == root.current ? Palette.accent-background : transparent;
+                        TouchArea { clicked => { root.selected(i); field.focus(); } }
+                        Text {
+                            x: 8px;
+                            width: parent.width - 16px;
+                            height: 100%;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            text: name;
+                            color: i == root.current ? Palette.accent-foreground : Palette.foreground;
+                        }
+                    }
+                }
+                view := ScrollView {
+                    horizontal-stretch: 1;
+                    property <string> shown: root.text;
+                    changed shown => { self.content-y = 0px; }
+                    VerticalLayout {
+                        alignment: start;
+                        padding-right: 14px;
+                        spacing: 8px;
+                        if root.private && root.names.length > 0: Text { text: "Private: only you see this"; color: Palette.foreground; font-weight: 700; }
+                        Text {
+                            text: root.names.length > 0 ? (root.text == "" ? "This page is empty." : root.text)
+                                : root.empty ? "This campaign has no pages in your notes yet."
+                                : root.query == "" ? "Type a name to see its page. This only searches on your computer." : "Nothing found.";
+                            color: Palette.foreground;
+                            opacity: root.names.length > 0 ? 1 : 0.7;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Button { text: "Open in Obsidian (Enter)"; enabled: root.names.length > 0; clicked => { root.open(); } }
+                Rectangle { horizontal-stretch: 1; }
+                Button { text: "Close (Esc)"; clicked => { root.cancel(); } }
+            }
+        }
+    }
+}

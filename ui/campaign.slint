@@ -73,12 +73,15 @@ export component PagesDialog inherits Window {
     in property <int> chosen;
     callback toggled(int, bool);
     callback edited(int, string);
+    in property <bool> old; // they are from old notes
     callback again;
+    callback discard;
     callback add;
-    title: "Update your pages and open threads";
+    title: root.old ? "Pages from your old notes" : "Update your pages and open threads";
     wide: 760px;
     Label {
         text: root.pages.length == 0 ? "The model found nothing to add."
+            : root.old ? "Ticked texts become new pages. If a page exists already, they are added at its end. Nothing is removed. Check everything first: the model can get things wrong."
             : "Ticked texts are added at the end of their page, under a link to this session. Open threads go to a list of their own, where the ones that are done get ticked off. Nothing is removed. Check everything first: the model can get things wrong.";
     }
     if root.pages.length > 0: ScrollView {
@@ -102,7 +105,8 @@ export component PagesDialog inherits Window {
     }
     HorizontalLayout {
         spacing: 8px;
-        Button { text: "Ask again…"; clicked => { root.again(); } }
+        if !root.old: Button { text: "Ask again…"; clicked => { root.again(); } }
+        if root.old: Button { text: "Discard all"; clicked => { root.discard(); } }
         Rectangle { horizontal-stretch: 1; }
         Button { text: "Save " + root.chosen + " to notes"; primary: true; enabled: root.chosen > 0; clicked => { root.add(); } }
         Button { text: "Close"; clicked => { root.closed(); } }

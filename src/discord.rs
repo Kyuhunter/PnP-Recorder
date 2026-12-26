@@ -31,6 +31,8 @@ pub enum Report {
     Channels { channels: Vec<TextChannel> },
     /// Someone used /ask.
     Question { id: String, user: u64, channel: u64, text: String },
+    /// Someone used /recap, maybe for a certain character. `name` is what Discord calls them.
+    Recap { id: String, user: u64, name: String, channel: u64, character: String },
     /// Someone used /summary, maybe for a certain session.
     Summary { id: String, channel: u64, number: Option<u32> },
     /// What became of a post. No error means that it's there.

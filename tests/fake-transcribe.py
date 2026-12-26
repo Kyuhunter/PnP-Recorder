@@ -24,7 +24,19 @@ if request["question"]:
         print(json.dumps({"report": "answer", "text": "You promised " + question["text"], "found": "Looked at 1 page"}), flush=True)
         print(json.dumps({"report": "finished"}), flush=True)
     sys.exit()
-if request["recap"]:
+if request["reply"] == "imports":
+    asked = request["summary"]["user"]
+    assert "Sold us out" in asked and "Loud" not in asked, asked
+    page = {"name": "Ismark", "kind": "character", "text": "Sold the group out"}
+    print(json.dumps({"report": "answer", "text": json.dumps({"pages": [page]}), "found": ""}), flush=True)
+    sys.exit()
+if request["reply"] == "preparations":
+    asked = request["summary"]["user"]
+    assert "They met [[Strahd]]." in asked and '<page name="Strahd">' in asked and "<wishes>" not in asked, asked
+    print(json.dumps({"report": "answer", "text": "## Where they are\n- With [[Strahd]]", "found": ""}), flush=True)
+    sys.exit()
+if request["reply"]:
+    assert request["reply"] == "recaps", request
     asked = request["summary"]["user"]
     assert "<latest_session" in asked and "They met [[Strahd]]." in asked and "<wishes>\nshort\n" in asked, asked
     print(json.dumps({"report": "answer", "text": "Previously on Curse of Strahd", "found": ""}), flush=True)

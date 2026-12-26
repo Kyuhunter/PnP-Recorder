@@ -13,6 +13,7 @@ import { SummaryDialog } from "summary.slint";
 import { LineItem, TranscribeDialog, TranscriptView } from "transcribe.slint";
 export { LineItem }
 export { NoteWindow } from "overlay.slint";
+export { LookupWindow } from "lookup.slint";
 
 export struct SourceItem {
     heading: string,
@@ -173,7 +174,9 @@ export component AppWindow inherits Window {
     in property <string> recap-threads;
     in property <bool> recap-has-page;
     in property <string> recap-status;
-    callback open-recap;
+    in property <bool> recap-preparing;
+    callback open-recap(bool); // whether to prepare the next session instead
+    callback save-preparation;
     callback write-recap;
     callback cancel-recap;
     callback close-recap;
@@ -278,6 +281,13 @@ export component AppWindow inherits Window {
     in property <int> import-chosen;
     in property <string> import-status;
     in property <bool> import-reading;
+    in property <string> sorting; // empty: nothing is being sorted
+    in property <int> sorted;
+    callback sort-import;
+    callback cancel-sorting;
+    callback open-sorted;
+    callback discard-sorted;
+    in property <bool> pages-old;
     callback open-import;
     callback close-import;
     callback choose-import(bool);
@@ -359,6 +369,7 @@ export component AppWindow inherits Window {
     in-out property <int> cleanup-mode;
     in-out property <int> cleanup-days: 1;
     in-out property <int> cleanup-sessions: 1;
+    in-out property <bool> cleanup-wait;
     in property <string> cleanup-effect;
     callback open-cleanup;
     callback cleanup-edited;
@@ -560,7 +571,8 @@ export component AppWindow inherits Window {
                         enabled: !root.recording;
                         text <=> root.new-title;
                     }
-                    if root.campaign > 0: Button { text: "Previously on…"; clicked => { root.open-recap(); } }
+                    if root.campaign > 0: Button { text: "Prepare…"; clicked => { root.open-recap(true); } }
+                    if root.campaign > 0: Button { text: "Previously on…"; clicked => { root.open-recap(false); } }
                 }
                 ScrollView {
                     vertical-stretch: 1;
@@ -829,6 +841,10 @@ export component AppWindow inherits Window {
                 stop-notes => { root.notes-stop(); }
                 create-structure => { root.notes-create-structure(); }
                 import-notes => { root.open-import(); }
+                sorting: root.sorting;
+                sorted: root.sorted;
+                cancel-sorting => { root.cancel-sorting(); }
+                open-sorted => { root.open-sorted(); }
                 changed => { root.settings-changed(); }
                 service-selected(i) => { root.service-selected(i); }
                 save-key => { root.save-service-key(); }
@@ -1244,6 +1260,9 @@ export component AppWindow inherits Window {
     }
     if root.recap-asking: RecapDialog {
         about: root.recap-about;
+        preparing: root.recap-preparing;
+        has-notes: root.notes-folder != "";
+        save-page => { root.save-preparation(); }
         how: root.recap-how;
         text <=> root.recap-text;
         wishes <=> root.recap-wishes;
@@ -1279,6 +1298,8 @@ export component AppWindow inherits Window {
     if root.pages-asking: PagesDialog {
         pages: root.pages;
         chosen: root.pages-chosen;
+        old: root.pages-old;
+        discard => { root.discard-sorted(); keys.focus(); }
         toggled(i, on) => { root.page-toggled(i, on); }
         edited(i, text) => { root.page-edited(i, text); }
         again => { root.pages-asking = false; root.ask-for-pages(); }
@@ -1301,6 +1322,7 @@ export component AppWindow inherits Window {
         changed => { root.change-import(); }
         toggled(i, on) => { root.toggle-import(i, on); }
         toggle-all(on) => { root.toggle-all-import(on); }
+        sort => { root.sort-import(); }
         add => { root.import-notes(); keys.focus(); }
         closed => { root.close-import(); keys.focus(); }
     }
@@ -1339,6 +1361,7 @@ export component AppWindow inherits Window {
         mode <=> root.cleanup-mode;
         days <=> root.cleanup-days;
         sessions <=> root.cleanup-sessions;
+        wait <=> root.cleanup-wait;
         effect: root.cleanup-effect;
         edited => { root.cleanup-edited(); }
         closed(confirmed) => { root.cleanup-closed(confirmed); keys.focus(); }

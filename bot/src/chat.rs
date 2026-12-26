@@ -49,8 +49,8 @@ fn send(method: &str, url: &str, token: Option<&str>, body: &Value) -> Result<()
     }
 }
 
-fn message(text: &str) -> Value {
-    json!({"content": text, "allowed_mentions": {"parse": []}, "flags": NO_EMBEDS})
+fn message(text: &str, private: bool) -> Value {
+    json!({"content": text, "allowed_mentions": {"parse": []}, "flags": if private { NO_EMBEDS | ONLY_FOR_YOU } else { NO_EMBEDS }})
 }
 
 fn commands() -> Value {
@@ -61,6 +61,12 @@ fn commands() -> Value {
             "options": [{"type": 3, "name": "question", "required": true, "max_length": 500,
                 "description": "What do you want to know?",
                 "description_localizations": {"de": "Was möchtest du wissen?"}}]},
+        {"name": "recap", "type": 1, "contexts": [0], "integration_types": [0],
+            "description": "What your character did and promised so far. Only you see it",
+            "description_localizations": {"de": "Was dein Charakter bisher getan und versprochen hat. Nur du siehst es"},
+            "options": [{"type": 3, "name": "character", "max_length": 60,
+                "description": "A character's name, or nothing for your own",
+                "description_localizations": {"de": "Der Name eines Charakters, oder nichts für deinen eigenen"}}]},
         {"name": "summary", "type": 1, "contexts": [0], "integration_types": [0],
             "description": "Show the summary of a session",
             "description_localizations": {"de": "Die Zusammenfassung einer Sitzung zeigen"},
@@ -74,6 +80,8 @@ fn commands() -> Value {
 struct Command {
     token: String,
     since: Instant,
+    /// Whether only the one who used it sees the reply.
+    private: bool,
 }
 
 /// Runs until `stop` is set or no more orders can come.
@@ -100,9 +108,9 @@ pub fn run(config: &Config, api: &str, orders: &Receiver<Order>, reports: &Sende
                 thread::spawn(move || {
                     for (i, part) in parts(&text).iter().enumerate() {
                         let sent = if i == 0 {
-                            send("PATCH", &format!("{hook}/messages/@original"), None, &message(part))
+                            send("PATCH", &format!("{hook}/messages/@original"), None, &message(part, command.private))
                         } else {
-                            send("POST", &hook, None, &message(part))
+                            send("POST", &hook, None, &message(part, command.private))
                         };
                         if let Err(text) = sent {
                             let _ = reports.send(Report::Problem { text });
@@ -119,7 +127,7 @@ pub fn run(config: &Config, api: &str, orders: &Receiver<Order>, reports: &Sende
                     thread::spawn(move || for order in work {
                         let Order::Post { session, channel, text } = order else { continue };
                         let error = parts(&text).iter().try_for_each(|part| {
-                            send("POST", &format!("{api}/channels/{channel}/messages"), Some(&token), &message(part))
+                            send("POST", &format!("{api}/channels/{channel}/messages"), Some(&token), &message(part, false))
                         }).err().unwrap_or_default();
                         let _ = reports.send(Report::Posted { session, error });
                     });
@@ -167,8 +175,13 @@ pub fn run(config: &Config, api: &str, orders: &Receiver<Order>, reports: &Sende
                 let url = format!("{api}/interactions/{key}/{token}/callback");
                 let channel = id(&data["channel_id"]).unwrap_or(0);
                 let option = &data["data"]["options"][0]["value"];
+                let member = &data["member"];
+                let user = id(&member["user"]["id"]).unwrap_or(0);
+                let name = [&member["nick"], &member["user"]["global_name"], &member["user"]["username"]].iter().find_map(|n| n.as_str()).unwrap_or("");
+                let private = data["data"]["name"] == "recap";
                 let report = match data["data"]["name"].as_str() {
-                    Some("ask") => Report::Question { id: key.into(), user: id(&data["member"]["user"]["id"]).unwrap_or(0), channel, text: option.as_str().unwrap_or_default().into() },
+                    Some("recap") => Report::Recap { id: key.into(), user, name: name.into(), channel, character: option.as_str().unwrap_or_default().into() },
+                    Some("ask") => Report::Question { id: key.into(), user, channel, text: option.as_str().unwrap_or_default().into() },
                     Some("summary") => Report::Summary { id: key.into(), channel, number: option.as_u64().and_then(|n| n.try_into().ok()) },
                     _ => continue,
                 };
@@ -178,9 +191,9 @@ pub fn run(config: &Config, api: &str, orders: &Receiver<Order>, reports: &Sende
                     continue;
                 }
                 // Discord wants to hear something within three seconds. This shows that the bot is thinking.
-                match send("POST", &url, None, &json!({"type": 5})) {
+                match send("POST", &url, None, &if private { json!({"type": 5, "data": {"flags": ONLY_FOR_YOU}}) } else { json!({"type": 5}) }) {
                     Ok(()) => {
-                        waiting.insert(key.into(), Command { token: token.into(), since: Instant::now() });
+                        waiting.insert(key.into(), Command { token: token.into(), since: Instant::now(), private });
                         let _ = reports.send(report);
                     }
                     Err(text) => { let _ = reports.send(Report::Problem { text }); }

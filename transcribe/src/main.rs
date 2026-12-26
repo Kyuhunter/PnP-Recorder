@@ -79,8 +79,8 @@ fn transcribe() -> Result<(), String> {
                 report(&Report::Answer { text, found });
                 return Ok(());
             }
-            if let Some(prompt) = request.summary.as_ref().filter(|_| request.recap) {
-                let text = ask::clean(&ask_model("recaps", prompt)?);
+            if let (Some(prompt), Some(what)) = (&request.summary, &request.reply) {
+                let text = ask_model(what, prompt)?;
                 report(&Report::Answer { text, found: String::new() });
                 return Ok(());
             }

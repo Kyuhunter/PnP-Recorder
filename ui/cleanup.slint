@@ -1,4 +1,4 @@
-import { Button, Palette, SpinBox } from "std-widgets.slint";
+import { Button, CheckBox, Palette, SpinBox } from "std-widgets.slint";
 import { Choice } from "choice.slint";
 
 // Asks when the audio of old sessions should be deleted.
@@ -6,6 +6,7 @@ export component CleanupDialog inherits Rectangle {
     in-out property <int> mode; // 0: never, 1: by age, 2: by number of sessions
     in-out property <int> days;
     in-out property <int> sessions;
+    in-out property <bool> wait;
     in property <string> effect;
     callback edited;
     callback closed(bool);
@@ -60,6 +61,11 @@ export component CleanupDialog inherits Rectangle {
                         value <=> root.sessions;
                         edited => { root.edited(); }
                     }
+                }
+                if root.mode != 0: CheckBox {
+                    text: "Keep audio until there is a transcript";
+                    checked <=> root.wait;
+                    toggled => { root.edited(); }
                 }
                 Text {
                     text: root.mode == 0 ? "All recordings are kept until you delete them yourself."

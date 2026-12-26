@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use crate::bot::Link;
 use crate::discord::{Order, Report, TextChannel, message};
-use crate::session::Session;
+use crate::session::{OWN, Session, discord_identity};
 use crate::summary;
 use crate::transcript::Job;
 
@@ -24,6 +24,8 @@ pub struct Asked {
     pub id: String,
     pub campaign: String,
     pub text: String,
+    /// What the reply is about, as it is shown above it.
+    pub title: String,
 }
 
 /// The part of the bot that takes commands, as far as the window is concerned.
@@ -79,6 +81,45 @@ pub fn campaign_of<'a>(channels: &'a BTreeMap<String, u64>, channel: u64, curren
     let mut found = channels.iter().filter(|(_, id)| **id == channel).map(|(name, _)| name.as_str()).collect::<Vec<_>>();
     found.sort_by_key(|name| Some(*name) != current);
     found.first().copied()
+}
+
+/// What someone on Discord and their character are called, as far as the app knows.
+/// Of what was entered about the campaign, this only gives away their own names.
+pub fn names_of(sessions: &[Session], campaign: &str, about: &summary::About, user: u64, name: &str) -> Vec<String> {
+    let identity = discord_identity(user);
+    let mut names: Vec<String> = Vec::new();
+    let mut add = |name: &str| if !name.trim().is_empty() && !names.iter().any(|n| n.to_lowercase() == name.trim().to_lowercase()) {
+        names.push(name.trim().into());
+    };
+    let known = sessions.iter().filter(|s| s.campaign.as_ref().is_some_and(|c| c.name == campaign))
+        .find_map(|s| s.tracks.iter().find(|track| track.identity == identity));
+    if let Some(track) = known {
+        add(track.renamed.as_deref().unwrap_or(&track.name).trim_end_matches(OWN));
+        add(track.name.trim_end_matches(OWN));
+    }
+    add(name);
+    // Such as "Ben plays Thorin". Whatever else is said there may be a secret, and anyone
+    // can call themselves anything in Discord.
+    for part in about.characters.split(['\n', ',', ';', '.']) {
+        if !part.split_whitespace().any(|word| ["plays", "spielt"].contains(&word)) {
+            continue;
+        }
+        let pair = summary::About { characters: part.into(), ..Default::default() }.names();
+        if pair.len() == 2 && pair.iter().any(|one| names.iter().any(|name| name.to_lowercase() == one.to_lowercase())) {
+            pair.into_iter().filter(|one| !names.contains(one)).collect::<Vec<_>>().into_iter().for_each(|one| names.push(one));
+            break;
+        }
+    }
+    names
+}
+
+/// Asks for a recap for one character.
+pub fn recap(names: &[String]) -> String {
+    let names: Vec<_> = names.iter().map(|name| name.split_whitespace().collect::<Vec<_>>().join(" ")).collect();
+    format!("{}: what did this character experience, do, decide and promise so far? {}Tell it as a personal recap of at most \
+        250 words, in order, and end with what is still open for them. Write it in the language of the records, not of this \
+        question. If the records don't mention them, say only that.", names.join(" / "),
+        if names.len() > 1 { "These names mean the same player and character. " } else { "" })
 }
 
 /// A summary with its title, as it's posted.

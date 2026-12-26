@@ -106,3 +106,31 @@ fn nothing_is_overwritten_or_added_twice() {
     assert!(add(&root.join("gone"), "Curse", "", &pages).is_err());
     fs::remove_dir_all(&root).unwrap();
 }
+
+#[test]
+fn a_model_sorts_old_notes() {
+    use pnp_recorder::pages::{Sorted, batches, sort_prompt};
+    let long = "Ä word. ".repeat(12_000);
+    let notes = [page("Log", "Met Ireena %%she lies%%"), page("Secret", "---\nprivate: true\n---\nHIDDEN"), page("Long", &long), page("Empty", "")];
+    let batches = batches(&notes.iter().collect::<Vec<_>>());
+    let all = batches.concat();
+    assert!(batches.len() >= 3 && batches.iter().all(|batch| batch.len() < 41_000), "{}", batches.len());
+    assert_eq!(all.matches("word.").count(), 12_000, "nothing is lost");
+    assert!(all.contains("<note name=\"Log\">\nMet Ireena") && !all.contains("she lies") && !all.contains("HIDDEN") && !all.contains("Empty"));
+    let asked = sort_prompt("Curse", "A land", &["Strahd".into()], &batches[0]).user;
+    assert!(asked.contains("A land") && asked.contains("<existing_pages>\nStrahd\n"));
+
+    let mut sorted = Sorted { campaign: "Curse".into(), ..Default::default() };
+    sorted.take(r#"{"pages": [{"name": "Ireena", "kind": "character", "text": "Is noble"}, {"name": "Strahd", "kind": "character", "text": "Hunts her"}]}"#).unwrap();
+    sorted.take(r#"{"pages": [{"name": "ireena", "kind": "character", "text": "Has a brother"}]}"#).unwrap();
+    assert!(sorted.take("Sorry, I can't").is_err());
+    assert_eq!(sorted.pages.iter().map(|p| p.text.as_str()).collect::<Vec<_>>(), ["Is noble\n\nHas a brother", "Hunts her"]);
+    let root = folder("sort");
+    fs::create_dir_all(root.join("Curse")).unwrap();
+    fs::write(root.join("Curse/Strahd.md"), "Mine").unwrap();
+    assert_eq!(sorted.add(&root).unwrap(), 2);
+    let strahd = fs::read_to_string(root.join("Curse/Strahd.md")).unwrap();
+    assert!(strahd.starts_with("Mine\n") && strahd.ends_with("## Old notes\n\nHunts her\n"), "{strahd}");
+    assert!(notebook::names(&root, "Curse").contains(&"Ireena".to_owned()));
+    fs::remove_dir_all(root).unwrap();
+}

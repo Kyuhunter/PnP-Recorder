@@ -187,9 +187,9 @@ pub struct Request {
     /// Save the answer as suggestions for pages instead.
     #[serde(default)]
     pub pages: bool,
-    /// Whether `summary` asks for a recap. That is not saved, but reported as an answer.
+    /// Report the answer to `summary` instead of saving it, and note its cost under this name.
     #[serde(default)]
-    pub recap: bool,
+    pub reply: Option<String>,
     /// What to replace in the finished transcript.
     #[serde(default)]
     pub corrections: Vec<(String, String)>,

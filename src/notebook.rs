@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 use crate::notes;
 use crate::session::{Session, format_time};
 
-const MARK: &str = "%% PnP Recorder";
+pub(crate) const MARK: &str = "%% PnP Recorder";
 const END: &str = "%% PnP Recorder end %%";
 /// The block with links to all sessions, on the campaign's own page.
 const SESSIONS: &str = "sessions";
@@ -258,6 +258,9 @@ pub fn move_session(root: &Path, old: &Session, new: &Session) -> io::Result<()>
     }
 }
 
+/// The folder for what the game master prepares.
+pub const PREPARATION: &str = "Preparation";
+
 /// Folders for pages, by their kind.
 pub(crate) const FOLDERS: [(&str, &str); 5] = [("character", "Characters"), ("place", "Places"), ("faction", "Factions"),
     ("item", "Items"), ("lore", "Lore")];
@@ -289,7 +292,7 @@ pub fn create_structure(root: &Path, campaign: &str) -> io::Result<Vec<String>> 
 pub fn names(root: &Path, campaign: &str) -> Vec<String> {
     let folder = campaign_folder(root, campaign);
     let mut pages: Vec<_> = notes(&folder).into_iter()
-        .filter(|path| !path.starts_with(folder.join("Sessions"))) // old session notes aren't called like anyone
+        .filter(|path| !["Sessions", PREPARATION].iter().any(|own| path.starts_with(folder.join(own)))) // not called like anyone
         .filter(|path| fs::read_to_string(path).is_ok_and(|text| !text.contains(MARK) && !crate::threads::is_page(&text)))
         .map(|path| (fs::metadata(&path).and_then(|m| m.modified()).ok(), stem(&path))).collect();
     pages.sort_by(|a, b| b.cmp(a));
@@ -435,15 +438,20 @@ pub fn page(root: &Path, campaign: &str, name: &str) -> Option<PathBuf> {
 /// Add a text at the end of a page, or make a new one. Returns whether anything was added.
 pub fn add_to_page(root: &Path, session: &Session, name: &str, kind: &str, text: &str) -> io::Result<bool> {
     let Some(campaign) = &session.campaign else { return Ok(false) };
+    let note = find(root, session).map_or_else(|| file_name(&session.title), |path| stem(&path));
+    append(root, &campaign.name, &format!("[[{note}]]"), name, kind, text)
+}
+
+/// The same for any campaign, with a heading that tells where the text is from.
+pub fn append(root: &Path, campaign: &str, heading: &str, name: &str, kind: &str, text: &str) -> io::Result<bool> {
     if !root.is_dir() {
         return Err(io::Error::new(io::ErrorKind::NotFound, format!("{} does not exist.", root.display())));
     }
     let text = text.trim();
-    let note = find(root, session).map_or_else(|| file_name(&session.title), |path| stem(&path));
-    let addition = format!("## [[{note}]]\n\n{text}\n");
-    let Some(path) = page(root, &campaign.name, name) else {
+    let addition = format!("## {heading}\n\n{text}\n");
+    let Some(path) = page(root, campaign, name) else {
         let kind: String = kind.chars().filter(|c| c.is_alphanumeric() || *c == ' ').take(30).collect();
-        let folder = campaign_folder(root, &campaign.name);
+        let folder = campaign_folder(root, campaign);
         let wanted = kind.trim().to_lowercase();
         let place = FOLDERS.iter().find(|(kind, _)| *kind == wanted).map(|(_, name)| folder.join(name)).filter(|path| path.is_dir());
         let path = place.unwrap_or(folder).join(format!("{}.md", file_name(name)));

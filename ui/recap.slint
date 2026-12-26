@@ -3,6 +3,9 @@ import { Label, Window } from "summary.slint";
 
 // A text to read aloud at the beginning of a session.
 export component RecapDialog inherits Window {
+    in property <bool> preparing; // for the game master, instead of a recap
+    in property <bool> has-notes;
+    callback save-page;
     in property <string> about; // which sessions it covers
     in property <string> how; // empty: it can't be written yet
     in-out property <string> text;
@@ -13,14 +16,14 @@ export component RecapDialog inherits Window {
     callback write;
     callback cancel;
     callback open-page;
-    title: "Previously on…";
+    title: root.preparing ? "Prepare the next session" : "Previously on…";
     wide: 760px;
     Label { text: root.about; }
     if root.how != "" || root.text != "": TextEdit {
         vertical-stretch: 1;
         min-height: 120px;
-        preferred-height: 270px;
-        font-size: 16px;
+        preferred-height: root.preparing ? 340px : 270px;
+        font-size: root.preparing ? 14px : 16px;
         text <=> root.text;
         wrap: word-wrap;
         read-only: root.status != "";
@@ -31,7 +34,7 @@ export component RecapDialog inherits Window {
             horizontal-stretch: 1;
             text <=> root.wishes;
             enabled: root.status == "";
-            placeholder-text: "Wishes, such as: dramatic, at most 100 words";
+            placeholder-text: root.preparing ? "What to focus on, such as: the ball in Vallaki" : "Wishes, such as: dramatic, at most 100 words";
         }
         if root.status == "": Button {
             text: root.text == "" ? "Write it" : "Write it again";
@@ -42,8 +45,8 @@ export component RecapDialog inherits Window {
         if root.status != "": Button { text: "Cancel"; clicked => { root.cancel(); } }
     }
     if root.how != "": Label { text: root.how; opacity: 0.7; }
-    if root.threads != "": Label { text: "Open threads"; font-weight: 700; }
-    if root.threads != "": ScrollView {
+    if root.threads != "" && !root.preparing: Label { text: "Open threads"; font-weight: 700; }
+    if root.threads != "" && !root.preparing: ScrollView {
         height: 110px;
         VerticalLayout {
             alignment: start;
@@ -53,7 +56,8 @@ export component RecapDialog inherits Window {
     }
     HorizontalLayout {
         spacing: 8px;
-        if root.has-page: Button { text: "Show the list in Obsidian"; clicked => { root.open-page(); } }
+        if root.preparing && root.has-notes && root.text != "" && root.status == "": Button { text: "Save as a private page"; clicked => { root.save-page(); } }
+        if root.has-page && !root.preparing: Button { text: "Show the list in Obsidian"; clicked => { root.open-page(); } }
         Rectangle { horizontal-stretch: 1; }
         Button { text: "Close"; clicked => { root.closed(); } }
     }

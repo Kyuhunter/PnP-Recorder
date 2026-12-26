@@ -140,6 +140,9 @@ pub const SYSTEM: &str = "You write the record of a pen-and-paper role-playing s
 is going to be deleted, so the record has to stand on its own.
 The transcript was made automatically and contains mistakes, above all in names. Correct them where the material makes \
 clear what was meant. Never invent anything: if something important is unclear, say so.
+People at the table also talk about other things: food, work, technology, films, dates, rules, dice, and jokes that their \
+characters don't make. Leave all of that out, no matter how long it is. What characters say and do, what players decide for \
+them, and what the game master describes belongs in the record. Of a roll, only its result in the story matters.
 Answer in Markdown with nothing but the record, without a title. Use headings of level 3 and below.";
 
 pub fn prompt(material: &Material) -> Prompt {

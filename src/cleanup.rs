@@ -28,11 +28,13 @@ pub struct Rule {
     pub mode: Mode,
     pub days: u32,
     pub sessions: u32,
+    /// Keep audio until there is a transcript.
+    pub wait: bool,
 }
 
 impl Default for Rule {
     fn default() -> Self {
-        Self { mode: Mode::Never, days: 90, sessions: 10 }
+        Self { mode: Mode::Never, days: 90, sessions: 10, wait: true }
     }
 }
 
@@ -60,9 +62,13 @@ impl Rule {
                     *newer > self.sessions.max(1)
                 }
             };
-            old && !session.keep_audio && !audio(session).is_empty()
+            old && !(self.wait && !has_transcript(session)) && !session.keep_audio && !audio(session).is_empty()
         }).collect()
     }
+}
+
+pub fn has_transcript(session: &Session) -> bool {
+    session.folder.join("transcript.json").exists()
 }
 
 /// The audio files of a session that exist. Never anything outside its folder.
@@ -77,21 +83,27 @@ pub fn is_gone(session: &Session) -> bool {
     !session.tracks.is_empty() && !session.tracks.iter().any(|t| session.audio_path(t).exists())
 }
 
-/// What a rule would do to these sessions, for people to read.
-pub fn describe(due: &[Session]) -> String {
+pub fn count(n: usize) -> String {
+    if n == 1 { "1 session".into() } else { format!("{n} sessions") }
+}
+
+/// What a rule would do to these sessions, for people to read, and how many others wait for a transcript.
+pub fn describe(due: &[Session], waiting: usize) -> String {
+    let rest = if waiting == 0 { String::new() } else {
+        format!(" {} would be due, but {} no transcript yet.", count(waiting), if waiting == 1 { "has" } else { "have" })
+    };
     if due.is_empty() {
-        return "Right now, nothing would be deleted.".into();
+        return format!("Right now, nothing would be deleted.{rest}");
     }
     let bytes: u64 = due.iter().flat_map(audio).filter_map(|path| fs::metadata(path).ok()).map(|m| m.len()).sum();
     let size = if bytes < 1_000_000_000 { format!("{} MB", bytes.div_ceil(1_000_000)) }
         else { format!("{:.1} GB", bytes as f64 / 1e9) };
-    let count = |n: usize| if n == 1 { "1 session".into() } else { format!("{n} sessions") };
-    let silent = due.iter().filter(|s| !s.folder.join("transcript.json").exists()).count();
+    let silent = due.iter().filter(|session| !has_transcript(session)).count();
     let mut text = format!("Saving this deletes the audio of {} now ({size}).", count(due.len()));
     if silent > 0 {
         text += &format!(" Not transcribed yet: {}.", count(silent));
     }
-    text
+    text + &rest
 }
 
 /// Move files or folders to the trash.

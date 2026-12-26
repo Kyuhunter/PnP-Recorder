@@ -1,7 +1,7 @@
 use std::fs;
 
 use pnp_recorder::capture::to_half;
-use pnp_recorder::cleanup::{Mode, Rule, audio, is_gone};
+use pnp_recorder::cleanup::{Mode, Rule, audio, describe, is_gone};
 use pnp_recorder::pipewire::{AppProps, Node, Source, classify, plan_links};
 use pnp_recorder::session::{Campaign, Session, Track, days_ago, format_time};
 use pnp_recorder::waveform::View;
@@ -153,16 +153,25 @@ fn only_audio_that_is_due_is_deleted() {
         add(&format!("A{i}"), if i < 2 { "Avernus" } else { "" }, days_ago(days), false);
     }
     add("undated", "", String::new(), false);
-    let due = |mode, days, sessions| {
-        let due = Rule { mode, days, sessions }.due(Session::list(&library));
+    let due_if = |mode, days, sessions, wait| {
+        let due = Rule { mode, days, sessions, wait }.due(Session::list(&library));
         let mut titles: Vec<_> = due.iter().map(|s| s.title.clone()).collect();
         titles.sort();
         titles
     };
+    let due = |mode, days, sessions| due_if(mode, days, sessions, false);
     assert!(due(Mode::Never, 1, 1).is_empty() && Rule::default().mode == Mode::Never);
     assert_eq!(due(Mode::Days, 30, 1), ["A3", "A4", "S4"]); // S3 is protected
     assert_eq!(due(Mode::Sessions, 1, 2), ["S2", "S4"]);
     assert_eq!(due(Mode::Sessions, 1, 0), ["A1", "S1", "S2", "S4"]); // never the latest
+
+    // Without a transcript, the text would be lost as well.
+    assert!(due_if(Mode::Sessions, 1, 0, true).is_empty() && Rule::default().wait);
+    assert!(serde_json::from_str::<Rule>(r#"{"mode": "sessions", "sessions": 3}"#).unwrap().wait, "also for older settings");
+    let oldest = Session::list(&library).into_iter().find(|s| s.title == "S4").unwrap();
+    fs::write(oldest.folder.join("transcript.json"), "{}").unwrap();
+    assert_eq!(due_if(Mode::Sessions, 1, 0, true), ["S4"]);
+    assert_eq!(describe(&[], 2), "Right now, nothing would be deleted. 2 sessions would be due, but have no transcript yet.");
 
     let session = Session::list(&library).remove(0);
     assert_eq!(audio(&session), [session.folder.join("1.flac")]); // nothing else is ever touched
@@ -259,7 +268,8 @@ fn costs_follow_the_price_list() {
 
 #[test]
 fn only_text_is_backed_up() {
-    use pnp_recorder::backup::run;
+    use pnp_recorder::backup::{self, Campaigns};
+    let run = |library: &std::path::Path, target: &std::path::Path| backup::run(library, &Campaigns::default(), target);
     let root = std::env::temp_dir().join(format!("pnp-backup-{}", std::process::id()));
     let (library, copy) = (root.join("library"), root.join("copy"));
     let session = Session::create(&library, "One", None).unwrap();
@@ -280,6 +290,26 @@ fn only_text_is_backed_up() {
     assert_eq!(fs::read_to_string(copy.join("summary.md")).unwrap(), "later");
     assert_eq!(fs::read_dir(&copy).unwrap().count(), 3, "what is gone stays in the backup");
     assert_eq!(Session::load(&copy).unwrap().title, "One");
+    // Pages and descriptions of campaigns, but nothing else from the folder for notes.
+    let notes = root.join("notes");
+    for file in ["Curse/Characters/Strahd.md", "Curse/map.png", "Diary/Me.md", "Loose.md"] {
+        fs::create_dir_all(notes.join(file).parent().unwrap()).unwrap();
+        fs::write(notes.join(file), "first").unwrap();
+    }
+    let about = pnp_recorder::summary::About { setting: "A gothic land".into(), ..Default::default() };
+    let campaigns = Campaigns { names: vec!["Curse".into(), "Unused".into()], notes: Some(notes.clone()),
+        about: [("Curse".into(), about), ("Unused".into(), Default::default())].into() };
+    let copy = root.join("copy");
+    assert_eq!(backup::run(&library, &campaigns, &copy), Ok(2));
+    assert_eq!(backup::run(&library, &campaigns, &copy), Ok(0));
+    assert_eq!(fs::read_to_string(copy.join("Campaign descriptions/Curse.md")).unwrap(), "# Curse\n\n## Setting\n\nA gothic land\n");
+    assert_eq!(fs::read_to_string(copy.join("Campaign pages/Curse/Characters/Strahd.md")).unwrap(), "first");
+    assert!(!copy.join("Campaign pages/Diary").exists() && !copy.join("Campaign pages/Loose.md").exists());
+    assert!(!copy.join("Campaign pages/Curse/map.png").exists());
+    assert!(backup::check(&library, Some(&notes), &notes.join("Curse")).unwrap_err().contains("notes"));
+    fs::remove_dir_all(&notes).unwrap(); // such as a drive that isn't connected
+    assert!(backup::run(&library, &campaigns, &copy).unwrap_err().contains("not available"));
+    assert!(copy.join("Campaign pages/Curse/Characters/Strahd.md").exists());
     fs::remove_dir_all(root).unwrap();
 }
 

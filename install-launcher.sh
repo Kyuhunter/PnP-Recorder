@@ -18,12 +18,17 @@ Comment=Record and review tabletop sessions
 Exec="$HOME/.local/bin/pnp-recorder"
 Icon=pnp-recorder
 Categories=AudioVideo;Audio;Recorder;
-Actions=note;marker;pause;record;
+Actions=note;lookup;marker;pause;record;
 
 [Desktop Action note]
 Name=Quick Note
 Exec="$HOME/.local/bin/pnp-recorder" note
 X-KDE-Shortcuts=Meta+Shift+N
+
+[Desktop Action lookup]
+Name=Look Something Up
+Exec="$HOME/.local/bin/pnp-recorder" lookup
+X-KDE-Shortcuts=Meta+Shift+F
 
 [Desktop Action marker]
 Name=Add Marker

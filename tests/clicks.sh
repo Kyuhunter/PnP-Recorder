@@ -41,8 +41,9 @@ printf '{"library": "%s", "silence": 2, "sources": [["app:discord", "Discord"]]}
     > "$work/config/pnp-recorder/settings.json"
 export PNP_BOT="$PWD/tests/fake-bot.py" PNP_TRANSCRIBE="$PWD/tests/fake-transcribe.py"
 export PNP_SOCKET="$work/socket" XDG_CONFIG_HOME="$work/config" E2E_TONE="$work/tone.wav" E2E_SHOTS="$work"
-cargo build -q --profile quick --example clicks --example resume --example overlay
+cargo build -q --profile quick --example clicks --example resume --example overlay --example lookup
 timeout 10 target/quick/examples/overlay
+timeout 10 target/quick/examples/lookup
 PATH="$work/bin:$PATH" timeout 40 target/quick/examples/clicks
 PATH="$work/bin:$PATH" E2E_RESUMED=1 timeout 20 target/quick/examples/resume
 python3 - "$work/library" <<'PY'
@@ -94,10 +95,12 @@ assert len(posts) == 1 and posts[0]["channel"] == 2**60 + 5 and posts[0]["text"]
 assert posts[0]["text"].startswith("## Curse of Strahd #77 - "), posts
 answers = {o["id"]: o["text"] for o in chat if o["order"] == "answer"}
 assert answers == {"s1": posts[0]["text"], "s2": "No campaign uses this channel.", "q1": "> Who is Strahd?\nA vampire.",
-    "q2": "> And more?\nSorry, there is no answer right now."}, answers
+    "r1": "> Recap for Ben\nA vampire.", "q2": "> And more?\nSorry, there is no answer right now."}, answers
 assert sessions[0]["posted"] == sessions[0]["approved"] != "" and "approved" not in sessions[1], sessions
 assert "He knows #quest #private" in open(notes[1]).read(), "private notes are for Obsidian"
-copies = sorted(glob.glob(sys.argv[1] + "/../copy/*"))
+copies = sorted(glob.glob(sys.argv[1] + "/../copy/2*"))
+assert open(sys.argv[1] + "/../copy/Campaign pages/Curse of Strahd/Strahd.md").read().startswith("Counts are vampires")
+assert "A gothic land" in open(sys.argv[1] + "/../copy/Campaign descriptions/Curse of Strahd.md").read()
 assert len(copies) == 2 and files(copies[0] + "/*.pnpa") + files(copies[0] + "/*.flac") + files(copies[0] + "/*.tmp") == [], copies
 for original in glob.glob(first + "/*.json") + glob.glob(first + "/*.md") + glob.glob(first + "/*.txt"):
     assert open(original).read() == open(copies[0] + "/" + original.rsplit("/", 1)[1]).read(), original

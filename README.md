@@ -4,6 +4,13 @@ Record your pen-and-paper sessions on Linux, and review them afterwards. Every
 source gets its own track: your microphone, Discord, other apps and, with the
 included Discord bot, **every player separately**.
 
+It turns recordings into transcripts, summaries and pages for your campaign in Obsidian, so
+the audio can be deleted once it's written down.
+
+![The Record tab during a session](docs/images/record.png)
+
+**The [wiki](https://github.com/Kyuhunter/PnP-Recorder/wiki) explains every feature with pictures.**
+
 Written in Rust and light on memory: about 25 MB while recording two sources.
 
 > **Tell everyone at the table that you're recording.** In many places you need
@@ -17,13 +24,13 @@ Written in Rust and light on memory: about 25 MB while recording two sources.
   goes away and comes back.
 - Organise sessions into campaigns. They are named and numbered for you, like
   `Curse of Strahd #12 - 2026-12-24`.
-- Press Ctrl+M to mark a moment.
+- Press Ctrl+M to mark a moment, pause for breaks, and write quick notes with the time.
+- Use shortcuts in every program for notes, markers, pausing and looking up a page.
 - Get a warning, also on the desktop, if a source stays silent or a device is unplugged while recording.
   Choose the time in the settings, or turn it off. "Silent" means no sound at all, not just nobody talking.
-
 - Let old audio be deleted automatically: after some days, or when a campaign has more
   than a number of sessions. Notes and transcripts stay, and the audio goes to the trash.
-  This is off until you turn it on, and you can protect single
+  Audio without a transcript is kept unless you choose otherwise. This is off until you turn it on, and you can protect single
   sessions, which then show a lock in the list.
 - Encrypt the audio, so that copies of the files are useless without your key. Off by default.
 
@@ -34,8 +41,22 @@ Written in Rust and light on memory: about 25 MB while recording two sources.
   follow, and new sessions use the name you gave last, first of all in the same campaign.
 - Export the mix as MP3, Opus or FLAC.
 - Turn a session into text, with a model on your computer or an online service.
+- Summarise it with your own instructions, and approve what players get to see.
 - Let the app transcribe, summarise and look for page updates by itself after each recording. This is off until
   you turn it on in the settings. If you close the app, it goes on when you open it again.
+
+![The Review tab with a transcript](docs/images/review.png)
+
+**Your campaign**
+- Notes for every session in Obsidian, with pages for characters and places and a list of open threads.
+  The app suggests updates, and you decide.
+- Import old notes, and let a model sort them into pages if you like.
+- Ask questions about everything that happened.
+- A recap to read aloud, and a private page to prepare the next session.
+- Players can use `/summary`, `/ask` and `/recap` in Discord. They only learn what you approved or shared.
+- A backup of all text in a second folder.
+
+![Questions about a campaign](docs/images/ask.png)
 
 ## Requirements
 
@@ -177,9 +198,13 @@ program `unzip`, PDF files `pdftotext` from poppler. You see a list first and ch
 - One long file can become a page for every section.
 - Pages marked as private stay private, also when they are split. **Mark all as private** keeps everything you import
   from language models. Otherwise, parts of these pages can be sent to the service you chose for summaries.
+- **Let a model sort them…** sends the ticked notes to the service for summaries instead, which collects what they say
+  about each character, place, faction and so on. You decide about each suggested page. Private notes are not sent.
 - Pictures, tables' layout and other formatting aren't imported.
 
 ### Keeping pages up to date
+
+![Suggestions for pages and open threads](docs/images/pages.png)
 
 **Update pages…** next to a session's summary asks the model what is new about characters, places, factions,
 items and lore. It gets the text of the pages that came up in the session. You see every
@@ -218,11 +243,12 @@ private by default.
 
 ### Shortcuts in every program
 
-These work while a game or browser is in front, as long as PnP Recorder is open:
+These work while a game or browser is in front. Except for looking something up, PnP Recorder has to be open:
 
 | Keys | Command | |
 |---|---|---|
 | Meta+Shift+N | `pnp-recorder note` | opens a small window for a note or marker; it gets the time when you pressed the keys |
+| Meta+Shift+F | `pnp-recorder lookup` | finds a page of the campaign as you type; also works while the app is closed |
 | Meta+Shift+M | `pnp-recorder marker` | adds a marker |
 | Meta+Shift+P | `pnp-recorder pause` | pauses, or goes on |
 | none yet | `pnp-recorder record` | starts or stops recording |
@@ -242,7 +268,9 @@ it is posted later. Any change to the summary needs a new
 approval. The same goes for notes: what you change later stays hidden until you approve it.
 
 In that channel, players can use `/summary`, for the latest approved summary or the one of a
-certain session, and `/ask`. The app has to be open. Answers come from a language model, which
+certain session, `/ask`, and `/recap`, which tells what their own character did and promised. Only the one who
+used it sees the recap. It finds the character by lines such as "Ben plays Thorin" in **Who plays whom**, where Ben
+is the name you gave the player or the one in Discord. The app has to be open. Answers come from a language model, which
 for these questions only gets:
 
 - approved summaries, and approved notes of those sessions that aren't private
@@ -254,9 +282,18 @@ of them.
 
 ## Previously on…
 
+![A recap to read aloud](docs/images/recap.png)
+
 **Previously on…** on the Record tab writes a short recap to read aloud before you start. It is made from the campaign's
 latest three summaries, and also uses the open threads and what you entered about the campaign. The model is told not to reveal
 anything from those two that the players don't know, but check the text before you read it out. You can change it, and wish for a style or length.
+
+## Preparing a session
+
+**Prepare…** on the Record tab writes down where the group is, which threads, characters and places are likely to
+matter, what was promised, and a few ideas. It uses the latest three summaries, your notes from the latest session,
+the open threads and the pages that came up. Private notes and pages are left out, so check them yourself. **Save as
+a private page** puts the text into the folder `Preparation` of the campaign; players and language models never get it.
 
 ## Questions about a campaign
 
@@ -286,7 +323,8 @@ spent this month, last month and in total. This is calculated from what the serv
 ## Backup
 
 Under **Text backup** in the settings, choose a second folder. Transcripts, summaries, notes and markers of all
-sessions are copied there within about a minute after they change, but no audio. Nothing is ever deleted from the
+sessions are copied there within about a minute after they change, and so are the pages of your campaigns and what
+you entered about them, but no audio or pictures. Other folders among your notes are not copied. Nothing is ever deleted from the
 backup, even if you delete a session. To restore a session, copy its folder back.
 
 ## Encryption
@@ -337,6 +375,7 @@ Settings are in `~/.config/pnp-recorder/settings.json`, and the costs next to it
     cargo test --profile quick --workspace   # includes calls on a simulated Discord
     tests/clicks.sh                          # clicks through the real window
     tests/e2e.sh                             # records silent test devices; close Discord first
+    docs/screenshots.sh                      # makes the pictures in docs/images, with an invented campaign
 
 ## License
 
