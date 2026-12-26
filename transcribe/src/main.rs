@@ -119,6 +119,8 @@ fn list_models(kind: &str, url: &str) {
 }
 
 fn main() {
+    pnp_recorder::guard::start();
+    pnp_recorder::guard::hide_memory(); // it will hold keys
     // SAFETY: called before any other thread exists. One heap instead of one per
     // thread keeps memory use down.
     unsafe { libc::mallopt(libc::M_ARENA_MAX, 1) };

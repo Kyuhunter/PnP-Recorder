@@ -194,7 +194,7 @@ fn questions_find_what_fits() {
     lines[2000].text = "Wir haben dem Müller versprochen, die Mühle zu reparieren".into();
     fs::write(first.folder.join("transcript.json"), serde_json::to_vec(&Transcript { lines, ..Default::default() }).unwrap()).unwrap();
 
-    let mut question = Question { library: root.join("../library"), notes: Some(root.clone()), campaign: "Curse: Strahd".into(),
+    let mut question = Question { library: root.join("../library"), notes: Some(root.clone()), player: false, campaign: "Curse: Strahd".into(),
         about: "Gothic".into(), before: Vec::new(), text: "Was war mit der Mühlen-Sache?".into() };
     let (asked, found) = prompt(&question).unwrap();
     assert!(asked.user.contains("die Mühle zu reparieren") && asked.user.contains(", 0:33:"), "{}", asked.user);

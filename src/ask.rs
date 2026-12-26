@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::notebook::{self, Page};
+use crate::notes;
 use crate::session::{Session, format_time};
 use crate::summary::{self, Prompt};
 use crate::transcript::Transcript;
@@ -26,6 +27,8 @@ pub struct Question {
     pub campaign: String,
     /// What people have entered about the campaign.
     pub about: String,
+    /// Whether a player asks, who only gets to know what was approved or shared.
+    pub player: bool,
     /// What was asked before, oldest first.
     pub before: Vec<Exchange>,
     pub text: String,
@@ -138,9 +141,11 @@ fn passages(sessions: &[Session]) -> Vec<Passage> {
 /// What to ask, and what was found for it.
 pub fn prompt(question: &Question) -> Result<(Prompt, String), String> {
     let root = question.notes.as_deref();
-    let about = notebook::with_pages(&question.about, root, &question.campaign)?;
+    // Descriptions of campaigns can give away what players don't know.
+    let about = if question.player { String::new() } else { notebook::with_pages(&question.about, root, &question.campaign)? };
     let mut sessions = Session::list(&question.library);
-    sessions.retain(|s| s.campaign.as_ref().is_some_and(|c| c.name == question.campaign));
+    sessions.retain(|s| s.campaign.as_ref().is_some_and(|c| c.name == question.campaign)
+        && (!question.player || s.is_approved()));
 
     // What was said before tells what "she" or "there" means, but counts less.
     let before = question.before.last().map_or(String::new(), |last| format!("{} {}", last.question, last.answer));
@@ -155,7 +160,8 @@ pub fn prompt(question: &Question) -> Result<(Prompt, String), String> {
     };
     add("campaign", &question.campaign, if about.trim().is_empty() { "(nothing entered)" } else { &about });
 
-    let pages = root.map_or(Vec::new(), |root| notebook::pages(root, &question.campaign));
+    let find = if question.player { notebook::shared_pages } else { notebook::pages };
+    let pages = root.map_or(Vec::new(), |root| find(root, &question.campaign));
     let pages: Vec<_> = pages.into_iter().map(|p| Page { text: shorten(&p.text, PAGES / 3), ..p }).collect();
     let named = root.map_or(Vec::new(), |root| notebook::mentioned(root, &question.campaign, &question.text));
     let texts: Vec<_> = pages.iter().map(|page| format!("{}\n{}", page.name, page.text)).collect();
@@ -169,7 +175,8 @@ pub fn prompt(question: &Question) -> Result<(Prompt, String), String> {
     chosen.into_iter().for_each(|i| add("page", &pages[i].name, &pages[i].text));
 
     let records: Vec<_> = sessions.iter().map(|session| {
-        let parts = [summary::load(&session.folder), session.notes.clone()];
+        let known = !question.player || session.are_notes_approved();
+        let parts = [summary::shared(&session.folder), if known { notes::shared(&session.notes) } else { String::new() }];
         shorten(&parts.iter().map(|p| p.trim()).filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n\nNotes: "), SESSIONS / 4)
     }).collect();
     let texts: Vec<_> = records.iter().map(String::as_str).collect();
@@ -179,7 +186,7 @@ pub fn prompt(question: &Question) -> Result<(Prompt, String), String> {
     let session_count = chosen.len();
     chosen.into_iter().for_each(|i| add("session", &sessions[i].title, texts[i]));
 
-    let passages = passages(&sessions);
+    let passages = if question.player { Vec::new() } else { passages(&sessions) };
     let texts: Vec<_> = passages.iter().map(|p| p.text.as_str()).collect();
     let rank = scores(&texts, &wanted);
     let mut chosen = best(&texts, &rank, PASSAGES);

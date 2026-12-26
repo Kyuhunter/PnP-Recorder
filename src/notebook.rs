@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
+use crate::notes;
 use crate::session::{Session, format_time};
 
 const MARK: &str = "%% PnP Recorder";
@@ -310,7 +311,7 @@ pub fn with_pages(text: &str, root: Option<&Path>, campaign: &str) -> Result<Str
             .find(|path| stem(path).to_lowercase() == wanted)
             .ok_or_else(|| format!("There is no page called “{name}” in your notes."))?;
         let page = fs::read_to_string(&page).map_err(|e| format!("Can't read the page “{name}”: {e}"))?;
-        result += &format!("\n\n<page name=\"{name}\">\n{}\n</page>", page.trim());
+        result += &format!("\n\n<page name=\"{name}\">\n{}\n</page>", notes::shared(&page).trim());
         added.push(wanted);
     }
     Ok(result)
@@ -325,14 +326,55 @@ pub struct Page {
 
 /// Whether a page has the property `private: true`.
 pub(crate) fn is_private(text: &str) -> bool {
-    let Some(rest) = text.strip_prefix("---\n") else { return false };
-    rest.lines().take_while(|line| *line != "---").filter_map(|line| line.split_once(':'))
-        .any(|(name, value)| name.trim() == "private" && value.trim() == "true")
+    let (properties, body) = properties(text);
+    // If in doubt, it's private.
+    properties.iter().any(|(name, values)| match name.as_str() {
+        "private" | "secret" => values.is_empty() || !values.iter().all(|v| matches!(v.as_str(), "false" | "no" | "off" | "0")),
+        "tags" | "tag" => values.iter().flat_map(|v| v.split_whitespace()).any(|tag| {
+            matches!(tag.trim_start_matches('#').split('/').next(), Some("private" | "secret"))
+        }),
+        _ => false,
+    }) || body.lines().find(|line| !line.trim().is_empty()).is_some_and(|line| {
+        // Nothing but tags at the top is about the whole page.
+        line.split_whitespace().all(|word| word.starts_with('#') && !word.trim_start_matches('#').is_empty()) && notes::is_private(line)
+    })
 }
 
-/// Leave out what is between `%%`, which Obsidian hides too.
+fn is_shared(text: &str) -> bool {
+    properties(text).0.iter().any(|(name, values)| name == "shared" && values == &["true"])
+}
+
+/// The properties at the top of a page, in lower case, and the rest of it.
+fn properties(text: &str) -> (Vec<(String, Vec<String>)>, &str) {
+    let text = text.trim_start_matches('\u{feff}');
+    let mut lines = text.split_inclusive('\n');
+    let Some(first) = lines.next().filter(|line| line.trim_end() == "---") else { return (Vec::new(), text) };
+    let (mut found, mut at): (Vec<(String, Vec<String>)>, _) = (Vec::new(), first.len());
+    for line in lines {
+        at += line.len();
+        if line.trim_end() == "---" {
+            break;
+        }
+        let line = line.trim().to_lowercase();
+        let (name, values) = match (line.strip_prefix('-'), line.split_once(':')) {
+            (Some(item), _) => (None, item),
+            (None, Some((name, values))) => (Some(name), values),
+            (None, None) => (None, line.as_str()),
+        };
+        if let Some(name) = name {
+            found.push((name.trim_matches(['"', '\'', ' ']).to_owned(), Vec::new()));
+        }
+        if let Some((_, list)) = found.last_mut() {
+            let values = values.split(" #").next().unwrap_or("");
+            list.extend(values.split(',').map(|v| v.trim_matches(['"', '\'', '[', ']', ' ']).to_owned()).filter(|v| !v.is_empty()));
+        }
+    }
+    (found, &text[at..])
+}
+
+/// Leave out what is private: tagged lines, and what is between `%%`, which Obsidian hides too.
 pub(crate) fn without_comments(text: &str) -> String {
-    text.split("%%").step_by(2).collect::<Vec<_>>().concat().trim().into()
+    notes::shared(&text.split("%%").step_by(2).collect::<String>()).trim().into()
 }
 
 /// The pages of a campaign whose name appears in a text. Private ones are left out.
@@ -358,6 +400,18 @@ pub fn pages(root: &Path, campaign: &str) -> Vec<Page> {
         (!content.contains(MARK) && !is_private(&content)).then(|| Page { name: stem(&path), text: without_comments(&content) })
     }).collect();
     pages.sort_by(|a, b| a.name.cmp(&b.name));
+    pages
+}
+
+/// The pages that players may ask about: only those with the property `shared: true`.
+pub fn shared_pages(root: &Path, campaign: &str) -> Vec<Page> {
+    let shared: Vec<_> = notes(&campaign_folder(root, campaign)).into_iter()
+        .filter(|path| fs::read_to_string(path).is_ok_and(|text| is_shared(&text))).map(|path| stem(&path)).collect();
+    let mut pages = pages(root, campaign);
+    // Of several pages with the same name, one may not be shared.
+    pages.retain(|page| shared.contains(&page.name));
+    let names: Vec<_> = pages.iter().map(|page| page.name.clone()).collect();
+    pages.retain(|page| names.iter().filter(|name| **name == page.name).count() == 1);
     pages
 }
 

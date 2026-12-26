@@ -39,7 +39,7 @@ pub fn sessions(library: &Path, campaign: &str, running: Option<&Path>) -> (Vec<
 pub fn prompt(campaign: &str, about: &str, sessions: &[Session], threads: &[String], wishes: &str) -> Prompt {
     let mut user = format!("<campaign name=\"{}\">\n{}\n</campaign>", campaign.replace('"', "'"), about.trim());
     for (i, session) in sessions.iter().enumerate().rev() {
-        let text = summary::load(&session.folder);
+        let text = summary::shared(&session.folder);
         let text = &text[..text.floor_char_boundary(LENGTH)];
         let tag = if i == 0 { "latest_session" } else { "earlier_session" };
         user += &format!("\n\n<{tag} name=\"{}\">\n{}\n</{tag}>", session.title.replace('"', "'"), text.trim());

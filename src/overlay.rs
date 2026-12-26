@@ -3,11 +3,13 @@
 
 use slint::winit_030::winit::platform::startup_notify::WindowAttributesExtStartupNotify;
 use slint::winit_030::winit::window::ActivationToken;
-use slint::{BackendSelector, ComponentHandle, PlatformError};
+use slint::{BackendSelector, ComponentHandle, PlatformError, SharedString};
 
 use crate::app::NoteWindow;
+use crate::notes;
 use crate::remote::{Now, Reply, Wish};
 use crate::session::format_time;
+use crate::settings::Settings;
 
 /// Show it for a note about this moment.
 pub fn open(now: Now, ask: impl Fn(&Wish) -> Reply + 'static) -> Result<NoteWindow, PlatformError> {
@@ -20,9 +22,13 @@ pub fn open(now: Now, ask: impl Fn(&Wish) -> Reply + 'static) -> Result<NoteWind
     let window = NoteWindow::new()?;
     slint::set_xdg_app_id("pnp-recorder")?;
     window.set_about(format!("{}{}  ·  {}", format_time(now.at), if now.paused { " (paused)" } else { "" }, now.title).into());
+    let names: Vec<_> = notes::CATEGORIES.iter().map(|(name, _)| SharedString::from(*name)).collect();
+    window.set_categories(names.as_slice().into());
+    let (weak, settings) = (window.as_weak(), Settings::load());
+    window.on_category_selected(move |i| weak.unwrap().set_private(settings.is_private(i.max(0) as usize)));
     let weak = window.as_weak();
     window.on_done(move |text, marker| {
-        let text = text.trim().to_owned();
+        let text = notes::tagged(&text, weak.unwrap().get_category().max(0) as usize, weak.unwrap().get_private());
         let wish = if marker { Wish::Marker { at: Some(now.at), text } } else {
             Wish::Note { session: now.session.clone(), at: now.at, text }
         };

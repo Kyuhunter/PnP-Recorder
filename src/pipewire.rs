@@ -417,10 +417,14 @@ pub fn command(program: &str) -> Command {
     use std::os::unix::process::CommandExt;
     let mut command = Command::new(program);
     command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0);
-    // SAFETY: prctl is async-signal-safe and touches no memory of ours.
+    let umask = crate::guard::original_umask();
+    // SAFETY: prctl and umask are async-signal-safe and touch no memory of ours.
     unsafe {
-        command.pre_exec(|| {
+        command.pre_exec(move || {
             libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+            if let Some(umask) = umask {
+                libc::umask(umask);
+            }
             Ok(())
         });
     }

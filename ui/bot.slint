@@ -12,6 +12,7 @@ export component BotDialog inherits Rectangle {
     in property <string> name;
     in property <string> servers;
     in property <string> invite;
+    in property <bool> public;
     in property <string> error;
     in-out property <string> token;
     callback check; // the token, or the saved one if that is empty
@@ -84,6 +85,9 @@ export component BotDialog inherits Rectangle {
                     Button { text: "Add to a server…"; primary: root.servers == ""; clicked => { root.open-invite(); } }
                 }
 
+                if root.step == 2 && !root.asking && root.public && root.servers != "": Paragraph {
+                    text: "Anyone can add this bot to their own server. Once it is on yours, turn that off in the developer portal: set the Install Link on the Installation page to None, then turn off Public Bot on the Bot page.";
+                }
                 if root.error != "": Paragraph { text: root.error; font-weight: 700; }
                 HorizontalLayout {
                     spacing: 8px;

@@ -1,4 +1,4 @@
-import { Button, CheckBox, LineEdit, Palette, ScrollView, TextEdit } from "std-widgets.slint";
+import { Button, CheckBox, ComboBox, LineEdit, Palette, ScrollView, TextEdit } from "std-widgets.slint";
 import { Label, Window } from "summary.slint";
 
 // What a language model should know about a campaign.
@@ -11,6 +11,8 @@ export component CampaignDialog inherits Window {
     in-out property <string> characters;
     in-out property <string> corrections;
     in property <bool> has-notes;
+    in property <[string]> post-channels; // empty: the bot takes no commands
+    in-out property <int> post-channel;
     callback done(bool);
     title: root.name == "" ? "Sessions without a campaign" : "Campaign";
     wide: 640px;
@@ -48,6 +50,11 @@ export component CampaignDialog inherits Window {
         text <=> root.corrections;
         wrap: word-wrap;
         placeholder-text: "Strad = Strahd";
+    }
+    if root.name != "" && root.post-channels.length > 0: HorizontalLayout {
+        spacing: 10px;
+        Label { text: "Discord channel for summaries and commands:"; font-weight: 700; vertical-alignment: center; }
+        ComboBox { horizontal-stretch: 1; model: root.post-channels; current-index <=> root.post-channel; }
     }
     if root.has-notes: Label { text: "[[Page]] includes the text of a page from your notes."; opacity: 0.7; }
     HorizontalLayout {

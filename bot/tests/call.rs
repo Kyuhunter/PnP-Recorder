@@ -489,10 +489,12 @@ impl Call {
         }
         let commit = commit.unwrap();
         for friend in self.friends.values_mut() {
-            friend.dave.process_commit(&commit.commit).unwrap();
+            assert!(friend.dave.process_commit(&commit.commit).unwrap());
+            friend.dave.prepare_transition(0, 1).unwrap();
         }
         for (id, mut friend) in newcomers {
-            friend.dave.process_welcome(commit.welcome.as_ref().unwrap()).unwrap();
+            friend.dave.process_welcome(commit.welcome.as_ref().unwrap(), None).unwrap();
+            friend.dave.prepare_transition(0, 1).unwrap();
             self.friends.insert(id, friend);
         }
         self.transition += 1;

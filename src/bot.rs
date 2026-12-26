@@ -1,6 +1,7 @@
 //! The Discord bot, which runs as a separate program (see bot/) while it's wanted.
 //! They talk in lines of JSON: orders go to the bot, reports come back.
 
+use std::marker::PhantomData;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, Stdio};
@@ -8,8 +9,10 @@ use std::sync::mpsc::{Receiver, channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use crate::discord;
 use crate::pipewire::{Running, command};
 use crate::session::{extension, slug};
 
@@ -71,6 +74,9 @@ pub enum Report {
 /// What is known about the bot's account.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct Setup {
+    /// Whether anyone can add the bot to their server.
+    #[serde(default)]
+    pub public: bool,
     /// Whether there is a token that Discord hasn't turned down.
     pub saved: bool,
     pub name: String,
@@ -124,15 +130,31 @@ pub fn set_up(token: &str) -> Setup {
 }
 
 /// The running bot. Dropping it ends the program, after it has saved its work.
-pub struct Link {
+pub struct Link<O, R> {
     child: Option<Running>,
     orders: Option<ChildStdin>,
-    reports: Receiver<Report>,
+    reports: Receiver<R>,
+    order: PhantomData<O>,
 }
 
-impl Link {
-    pub fn start() -> std::io::Result<Self> {
-        let mut child = command(&program().to_string_lossy()).arg("serve")
+impl Link<Order, Report> {
+    /// The bot that records.
+    pub fn record() -> std::io::Result<Self> {
+        Self::start("serve", Report::Failed { text: "The bot stopped unexpectedly.".into(), setup: false })
+    }
+}
+
+impl Link<discord::Order, discord::Report> {
+    /// The bot that takes commands and posts summaries.
+    pub fn chat() -> std::io::Result<Self> {
+        Self::start("chat", discord::Report::Failed { text: "The bot stopped unexpectedly.".into() })
+    }
+}
+
+impl<O: Serialize, R: DeserializeOwned + Send + 'static> Link<O, R> {
+    /// `gone` is reported when the program ends.
+    fn start(task: &str, gone: R) -> std::io::Result<Self> {
+        let mut child = command(&program().to_string_lossy()).arg(task)
             .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
         let (orders, output) = (child.stdin.take(), child.stdout.take().unwrap());
         let (sender, reports) = channel();
@@ -142,24 +164,24 @@ impl Link {
                     let _ = sender.send(report);
                 }
             }
-            let _ = sender.send(Report::Failed { text: "The bot stopped unexpectedly.".into(), setup: false });
+            let _ = sender.send(gone);
         });
-        Ok(Self { child: Some(Running(child)), orders, reports })
+        Ok(Self { child: Some(Running(child)), orders, reports, order: PhantomData })
     }
 
     /// If the bot is gone, a report says so.
-    pub fn send(&mut self, order: &Order) {
+    pub fn send(&mut self, order: &O) {
         if let Some(orders) = &mut self.orders {
             let _ = writeln!(orders, "{}", serde_json::to_string(order).unwrap());
         }
     }
 
-    pub fn next(&self, timeout: Duration) -> Option<Report> {
+    pub fn next(&self, timeout: Duration) -> Option<R> {
         self.reports.recv_timeout(timeout).ok()
     }
 }
 
-impl Drop for Link {
+impl<O, R> Drop for Link<O, R> {
     fn drop(&mut self) {
         self.orders = None; // which asks it to finish
         let Some(mut child) = self.child.take() else { return };

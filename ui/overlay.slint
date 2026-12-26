@@ -1,10 +1,14 @@
-import { Button, LineEdit, Palette } from "std-widgets.slint";
+import { Button, CheckBox, ComboBox, LineEdit, Palette } from "std-widgets.slint";
 
 // For a note while another program is in front.
 export component NoteWindow inherits Window {
     in property <string> about; // the time and session
     in property <string> error;
     in-out property <string> text;
+    in property <[string]> categories;
+    in-out property <int> category;
+    in-out property <bool> private;
+    callback category-selected(int);
     callback done(string, bool); // whether it is a marker
     callback cancel;
     out property <bool> focused: field.has-focus;
@@ -20,6 +24,7 @@ export component NoteWindow inherits Window {
     FocusScope {
         key-pressed(event) => {
             if (event.text == Key.Escape) { root.cancel(); return accept; }
+            if (event.modifiers.control && event.text == "o") { root.private = !root.private; return accept; }
             if (event.modifiers.control && event.text == "m") { root.done(root.text, true); return accept; }
             reject
         }
@@ -39,6 +44,12 @@ export component NoteWindow inherits Window {
                 text <=> root.text;
                 placeholder-text: "What just happened?";
                 accepted(text) => { if (text != "") { root.done(text, false); } }
+            }
+            HorizontalLayout {
+                spacing: 12px;
+                alignment: start;
+                ComboBox { width: 170px; model: root.categories; current-index <=> root.category; selected => { root.category-selected(self.current-index); field.focus(); } }
+                CheckBox { text: "Only in Obsidian (Ctrl+O)"; checked <=> root.private; toggled => { field.focus(); } }
             }
             HorizontalLayout {
                 spacing: 8px;

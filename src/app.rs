@@ -1,6 +1,7 @@
 //! Connects the window to the recorder and the player.
 
 use std::cell::RefCell;
+use std::io::Write;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -14,10 +15,11 @@ use slint::{Color, CloseRequestResponse, ComponentHandle, Model, ModelRc, Shared
 use crate::bot::{self, Link, Order, Report, VoiceChannel, clock, Setup};
 use crate::capture::{Capture, from_half};
 use crate::cleanup::{self, Mode, Rule};
-use crate::pipewire::{DISCORD_KEY, Graph, Kind, Source, command};
+use crate::pipewire::{DISCORD_KEY, Graph, Kind, Running, Source, command};
+use crate::players::{self, Asked, Chat};
 use crate::player::{Export, Player, codec};
 use crate::settings::{Settings, default_library, home};
-use crate::session::{Campaign, OWN, Recording, Session, Track, days_ago, discord_identity, format_time};
+use crate::session::{Campaign, OWN, Recording, Session, Track, days_ago, discord_identity, format_time, local_time};
 use crate::transcript::{self, Choices, Job, LOCAL_MODELS, Request, SERVICES, Transcript};
 use crate::notebook::{self, Mode as NoteMode, Outcome};
 use crate::pages;
@@ -26,7 +28,7 @@ use crate::remote::{Now, Reply, Server, Wish};
 use crate::service_key;
 use crate::after::{After, Step};
 use crate::pages::Thread;
-use crate::{backup, costs, recap, threads, turns};
+use crate::{backup, costs, discord, guard, notes, recap, settings, threads, turns};
 use crate::watch::{self, State, Watch};
 use crate::summary;
 use crate::vault::{self, Conversion, Encryption, Key, Store};
@@ -39,6 +41,8 @@ const SPEEDS: [f64; 5] = [0.75, 1.0, 1.25, 1.5, 2.0];
 const LANGUAGES: [(&str, &str); 13] = [("", "Detect automatically"), ("en", "English"), ("de", "German"),
     ("fr", "French"), ("es", "Spanish"), ("it", "Italian"), ("pt", "Portuguese"), ("nl", "Dutch"),
     ("pl", "Polish"), ("sv", "Swedish"), ("cs", "Czech"), ("uk", "Ukrainian"), ("ja", "Japanese")];
+/// How many questions from Discord to answer in a day, as offered in the settings.
+const CHAT_LIMITS: [u32; 5] = [5, 10, 20, 50, 100];
 const TICK: Duration = Duration::from_millis(50);
 /// After how many seconds of silence to warn, as offered in the settings. 0 is never.
 /// How often to remind that the recording is paused.
@@ -65,7 +69,7 @@ struct Voice {
 /// The Discord bot, as far as the window is concerned.
 #[derive(Default)]
 struct BotState {
-    link: Option<Link>,
+    link: Option<Link<Order, Report>>,
     status: String,
     channels: Vec<VoiceChannel>,
     /// Whether it has told its channels.
@@ -132,6 +136,9 @@ pub struct App {
     recording: Option<Recording>,
     reported: Vec<String>,
     bot: BotState,
+    chat: Chat,
+    /// The recovery key in the clipboard, and until when.
+    copied: Option<(Running, Instant)>,
     info_due: Instant,
 
     /// All campaigns by name, with the highest session number so far.
@@ -217,6 +224,8 @@ impl App {
             recording: None,
             reported: Vec::new(),
             bot: BotState::default(),
+            chat: Chat::default(),
+            copied: None,
             info_due: Instant::now(),
             campaigns: BTreeMap::new(),
             filter: None,
@@ -285,6 +294,17 @@ impl App {
         }
         if app.settings.bot {
             app.set_bot(true);
+        }
+        window.set_note_categories(list(notes::CATEGORIES.iter().map(|(name, _)| *name).collect()));
+        app.show_private_categories();
+        window.set_chat_on(app.settings.chat);
+        let limit = app.settings.chat_limit.unwrap_or(CHAT_LIMITS[2]);
+        window.set_chat_limit(CHAT_LIMITS.iter().position(|l| *l == limit).map_or(-1, |i| i as i32));
+        guard::close_folder(&settings::folder());
+        Session::list(&app.library).iter().for_each(|session| guard::close_folder(&session.folder));
+        app.chat.posts = Session::list(&app.library).into_iter().filter(|s| s.to_post).map(|s| s.folder).collect();
+        if app.settings.chat {
+            app.chat.start();
         }
         app.show_rule();
         app.show_encryption();
@@ -454,7 +474,7 @@ impl App {
     /// the Discord app as a source, because both would record the same voices.
     fn set_bot(&mut self, on: bool) {
         if on && self.bot.link.is_none() {
-            match Link::start() {
+            match Link::record() {
                 Ok(link) => {
                     (self.bot.link, self.bot.status) = (Some(link), "connecting…".into());
                     (self.bot.failed, self.bot.listed) = (false, false);
@@ -536,6 +556,11 @@ impl App {
         window.set_bot_name(setup.name.as_str().into());
         window.set_bot_servers(setup.servers.join(", ").into());
         window.set_bot_invite(setup.invite.as_str().into());
+        window.set_bot_public(setup.public);
+        if self.settings.chat && setup.saved && (new || self.chat.retry.is_some()) {
+            self.chat.stop();
+            self.chat.start();
+        }
         // Start the bot if it was only waiting for this.
         if self.recording.is_none() && self.settings.bot && setup.saved && (new || self.bot.link.is_none()) {
             self.set_bot(false);
@@ -833,6 +858,22 @@ impl App {
         window.set_campaign_setting(about.setting.into());
         window.set_campaign_characters(about.characters.into());
         window.set_campaign_corrections(about.corrections.into());
+        let mut channels: Vec<SharedString> = Vec::new();
+        if self.settings.chat {
+            channels.push("None".into());
+            channels.extend(self.chat.channels.iter().map(|channel| SharedString::from(&channel.name)));
+        }
+        let chosen = self.settings.campaign_posts.get(campaign);
+        let index = chosen.and_then(|id| self.chat.channels.iter().position(|channel| channel.id == *id));
+        if self.settings.chat && chosen.is_some() && index.is_none() {
+            channels.push("The one chosen before (not available now)".into());
+        }
+        window.set_campaign_post_channel(match (chosen, index) {
+            (None, _) => 0,
+            (_, Some(index)) => index as i32 + 1,
+            _ => channels.len() as i32 - 1,
+        });
+        window.set_campaign_post_channels(channels.as_slice().into());
         window.set_campaign_asking(true);
     }
 
@@ -853,8 +894,19 @@ impl App {
             let about = summary::About { system: window.get_campaign_system().trim().into(),
                 setting: window.get_campaign_setting().trim().into(), characters: window.get_campaign_characters().trim().into(),
                 corrections: window.get_campaign_corrections().trim().into() };
-            self.settings.campaign_about.insert(window.get_campaign_name().into(), about);
+            let name = window.get_campaign_name().to_string();
+            if self.settings.chat && !name.is_empty() {
+                let index = window.get_campaign_post_channel();
+                if index == 0 {
+                    self.settings.campaign_posts.remove(&name);
+                } else if let Some(channel) = self.chat.channels.get((index - 1).max(0) as usize) {
+                    self.settings.campaign_posts.insert(name.clone(), channel.id);
+                }
+            }
+            self.settings.campaign_about.insert(name, about);
             self.save_settings();
+            self.listen();
+            self.show_approval();
             self.show_about();
         }
     }
@@ -882,6 +934,9 @@ impl App {
         settings.campaigns.push(new.into());
         if let Some(channel) = settings.campaign_channels.remove(old) {
             settings.campaign_channels.insert(new.into(), channel);
+        }
+        if let Some(channel) = settings.campaign_posts.remove(old) {
+            settings.campaign_posts.insert(new.into(), channel);
         }
         if let Some(about) = settings.campaign_about.remove(old) {
             settings.campaign_about.insert(new.into(), about);
@@ -994,6 +1049,7 @@ impl App {
             self.settings.campaigns.retain(|c| *c != name);
             self.settings.campaign_channels.remove(&name);
             self.settings.campaign_about.remove(&name);
+            self.settings.campaign_posts.remove(&name);
             self.save_settings();
             self.reload(None);
         }
@@ -1116,9 +1172,40 @@ impl App {
     pub fn add_note(&mut self, text: &str) {
         let Some(time) = self.recording.as_ref().map(Recording::elapsed) else { return };
         if !text.trim().is_empty() {
-            self.note_at(time, text);
+            let text = self.tagged(text);
+            self.note_at(time, &text);
             self.window().set_marker_text("".into());
         }
+    }
+
+    /// With the tags for what is chosen, which is then reset.
+    fn tagged(&self, text: &str) -> String {
+        let window = self.window();
+        let text = notes::tagged(text, window.get_note_category().max(0) as usize, window.get_note_private());
+        window.set_note_category(0);
+        window.set_note_private(self.settings.is_private(0));
+        text
+    }
+
+    pub fn note_category_selected(&mut self, category: i32) {
+        self.window().set_note_private(self.settings.is_private(category.max(0) as usize));
+    }
+
+    fn show_private_categories(&self) {
+        let items: Vec<_> = notes::CATEGORIES.iter().enumerate().filter(|(_, (name, _))| *name != notes::SECRET)
+            .map(|(i, (name, _))| PrivateCategory { name: (*name).into(), on: self.settings.is_private(i) }).collect();
+        self.window().set_private_categories(items.as_slice().into());
+        self.window().set_note_private(self.settings.is_private(self.window().get_note_category().max(0) as usize));
+    }
+
+    pub fn private_category_toggled(&mut self, index: usize, on: bool) {
+        let Some((_, tag)) = notes::CATEGORIES.get(index) else { return };
+        self.settings.private_categories.retain(|t| t != tag);
+        if on {
+            self.settings.private_categories.push((*tag).into());
+        }
+        self.save_settings();
+        self.show_private_categories();
     }
 
     fn note_at(&mut self, time: f64, text: &str) {
@@ -1199,7 +1286,8 @@ impl App {
 
     pub fn mark(&mut self, text: &str) {
         if let Some(time) = self.recording.as_ref().map(Recording::elapsed) {
-            self.mark_at(time, text);
+            let text = self.tagged(text);
+            self.mark_at(time, &text);
             self.window().set_marker_text("".into());
         }
     }
@@ -1271,6 +1359,7 @@ impl App {
         window.set_session_title(session.map_or("", |s| &s.title).into());
         window.set_notes(session.map_or("", |s| &s.notes).into());
         window.set_summary(session.map_or(String::new(), |s| summary::load(&s.folder)).into());
+        self.show_approval();
         window.set_keep_audio(session.is_some_and(|s| s.keep_audio));
         window.set_audio_gone(session.is_some_and(cleanup::is_gone));
         self.show_notes_folder();
@@ -1469,7 +1558,7 @@ impl App {
         let Some(campaign) = &session.campaign else { return String::new() };
         Session::list(&self.library).iter() // latest first
             .filter(|s| s.created < session.created && s.campaign.as_ref().is_some_and(|c| c.name == campaign.name))
-            .map(|s| summary::load(&s.folder)).find(|text| !text.trim().is_empty()).unwrap_or_default()
+            .map(|s| summary::shared(&s.folder)).find(|text| !text.trim().is_empty()).unwrap_or_default()
     }
 
     pub fn open_summary(&mut self) {
@@ -1746,7 +1835,7 @@ impl App {
         let question = Question { library: self.library.clone(), notes: self.settings.notes.clone(),
             about: self.settings.campaign_about.get(&campaign).map_or(String::new(), summary::About::text),
             before: self.asked.get(&campaign).into_iter().flatten().map(|(exchange, _)| exchange.clone()).collect(),
-            campaign: campaign.clone(), text: text.clone() };
+            player: false, campaign: campaign.clone(), text: text.clone() };
         let request = Request { session: self.library.clone(), engine: self.settings.summary.engine(), language: String::new(),
             audio_keys: Vec::new(), names: Vec::new(), summary: None, pages: false, question: Some(question), recap: false, corrections: Vec::new() };
         match Job::start(&request) {
@@ -1797,6 +1886,194 @@ impl App {
         if let Some(campaign) = self.asked_campaign().cloned() {
             self.asked.remove(&campaign);
             self.show_asked();
+        }
+    }
+
+    // -- Discord ----------------------------------------------------------
+
+    pub fn chat_toggled(&mut self, on: bool) {
+        self.settings.chat = on;
+        self.save_settings();
+        if on { self.chat.start() } else { self.chat.stop() }
+        self.window().set_chat_status(self.chat.status.as_str().into());
+        self.show_approval();
+    }
+
+    pub fn chat_limit_selected(&mut self, index: usize) {
+        self.settings.chat_limit = CHAT_LIMITS.get(index).copied();
+        self.save_settings();
+    }
+
+    /// Tell the bot which channels are for campaigns.
+    fn listen(&mut self) {
+        let channels = self.settings.campaign_posts.iter().filter(|(name, _)| self.campaigns.contains_key(*name))
+            .map(|(_, id)| *id).collect();
+        self.chat.send(&discord::Order::Listen { channels });
+    }
+
+    /// Where a session's summary is posted, if anywhere.
+    fn post_channel(&self, session: &Session) -> Option<u64> {
+        self.settings.campaign_posts.get(Self::campaign_name(session)).copied().filter(|_| self.settings.chat)
+    }
+
+    fn show_approval(&self) {
+        let window = self.window();
+        let session = self.current.and_then(|i| self.sessions.get(i)).filter(|s| !summary::load(&s.folder).trim().is_empty());
+        let Some(session) = session else { return window.set_approve_text("".into()) };
+        let channel = self.post_channel(session);
+        let name = channel.and_then(|id| self.chat.channels.iter().find(|c| c.id == id)).map_or("Discord", |c| &c.name);
+        let approved = session.is_approved();
+        let (state, action) = match channel {
+            _ if approved && !session.are_notes_approved() => ("Your notes have changed. Players can't ask about them until you approve them.".into(), "Approve notes"),
+            _ if approved && session.to_post => (format!("Approved. Will be posted in {name} as soon as the bot is connected."), "Don't post"),
+            Some(_) if approved && session.posted == session.approved => (format!("Approved and posted in {name}."), "Post again"),
+            Some(_) if approved => ("Approved, but not posted.".into(), "Post"),
+            Some(_) => (format!("Check the summary and your notes before players see them in {name}."), "Approve and post"),
+            None if approved => ("Approved.".into(), "Withdraw approval"),
+            None => ("Only approved summaries can be shown in Discord.".into(), "Approve"),
+        };
+        window.set_approval(state.into());
+        window.set_approve_text(action.into());
+    }
+
+    /// Change and save a session, whether it is listed or not.
+    fn change_session(&mut self, folder: &Path, change: impl FnOnce(&mut Session)) {
+        let result = match self.sessions.iter_mut().find(|session| session.folder == folder) {
+            Some(session) => { change(session); session.save() }
+            None => Session::load(folder).and_then(|mut session| { change(&mut session); session.save() }),
+        };
+        if let Err(error) = result {
+            self.message("Can't save the session", &error.to_string());
+        }
+        self.show_approval();
+    }
+
+    pub fn approve_summary(&mut self) {
+        self.save_now();
+        let Some(session) = self.current.and_then(|i| self.sessions.get(i)) else { return };
+        let (folder, text) = (session.folder.clone(), summary::load(&session.folder));
+        if text.trim().is_empty() {
+            return;
+        }
+        let notes = summary::checksum(&notes::shared(&session.notes));
+        if session.is_approved() && !session.are_notes_approved() {
+            return self.change_session(&folder, |session| session.approved_notes = notes);
+        }
+        let (approved, waiting, channel) = (session.is_approved(), session.to_post, self.post_channel(session).is_some());
+        self.chat.posts.retain(|post| *post != folder);
+        let post = channel && !(approved && waiting);
+        if post {
+            self.chat.posts.push(folder.clone());
+        }
+        self.change_session(&folder, |session| {
+            session.approved = if approved && !channel && !waiting { String::new() } else { summary::checksum(&text) };
+            session.approved_notes = notes;
+            session.to_post = post;
+        });
+    }
+
+    fn follow_chat(&mut self) {
+        if self.settings.chat && self.chat.retry.is_some_and(|at| Instant::now() >= at) {
+            self.chat.start();
+        }
+        while let Some(report) = self.chat.link.as_ref().and_then(|link| link.next(Duration::ZERO)) {
+            match report {
+                discord::Report::Channels { channels } => {
+                    (self.chat.channels, self.chat.status) = (channels, "connected".into());
+                    self.listen();
+                    self.show_approval();
+                }
+                discord::Report::Question { id, user, channel, text } => self.take_question(id, user, channel, text),
+                discord::Report::Summary { id, channel, number } => {
+                    let campaign = players::campaign_of(&self.settings.campaign_posts, channel, self.settings.campaign.as_deref());
+                    let text = campaign.map_or("No campaign uses this channel.".into(), |c| players::summary(&self.library, c, number));
+                    self.chat.answer(id, &text);
+                }
+                discord::Report::Posted { session, error } if error.is_empty() =>
+                    self.change_session(&session, |session| session.posted = session.approved.clone()),
+                discord::Report::Posted { error, .. } => {
+                    self.message("The summary could not be posted", &format!("{error}\n\nYou can try again on the session's Summary tab."));
+                }
+                discord::Report::Problem { text } => self.chat.status = text,
+                discord::Report::Failed { text } => {
+                    self.chat.failed(&text);
+                    self.show_approval();
+                }
+            }
+        }
+        if self.chat.status == "connected" || !self.chat.channels.is_empty() {
+            for folder in std::mem::take(&mut self.chat.posts) {
+                self.post_summary(folder);
+            }
+        }
+        self.answer_players();
+        if self.window().get_chat_status() != self.chat.status.as_str() {
+            self.window().set_chat_status(self.chat.status.as_str().into());
+        }
+    }
+
+    fn post_summary(&mut self, folder: PathBuf) {
+        let Ok(session) = Session::load(&folder) else { return };
+        let channel = self.post_channel(&session);
+        // Cleared before sending, so that a crash can't lead to posting it twice.
+        self.change_session(&folder, |session| session.to_post = false);
+        // It may have been changed since it was approved.
+        let (Some(channel), true) = (channel, session.is_approved() && session.to_post) else { return };
+        self.chat.send(&discord::Order::Post { session: folder, channel, text: players::post(&session) });
+    }
+
+    fn take_question(&mut self, id: String, user: u64, channel: u64, text: String) {
+        let campaign = players::campaign_of(&self.settings.campaign_posts, channel, self.settings.campaign.as_deref());
+        let (today, limit) = (local_time("%Y-%m-%d"), self.settings.chat_limit.unwrap_or(CHAT_LIMITS[2]));
+        let asked = if self.settings.chat_asked.0 == today { self.settings.chat_asked.1 } else { 0 };
+        if self.chat.askers.0 != today {
+            self.chat.askers = (today.clone(), Default::default());
+        }
+        let share = self.chat.askers.1.get(&user).copied().unwrap_or(0);
+        let choices = &self.settings.summary;
+        let refusal = match campaign {
+            None => "No campaign uses this channel.",
+            _ if choices.model.is_empty() || transcript::allowed_host(&choices.url).is_none() => "Questions are not set up yet.",
+            _ if asked >= limit => "That's enough questions for today. Please try again tomorrow.",
+            _ if share >= players::share(limit) => "You have asked your share of questions for today. The others can still ask.",
+            _ if self.chat.questions.len() >= players::QUEUE => "Too many questions at once. Please try again in a minute.",
+            Some(campaign) => {
+                self.settings.chat_asked = (today, asked + 1);
+                *self.chat.askers.1.entry(user).or_default() += 1;
+                self.chat.questions.push_back(Asked { id, campaign: campaign.into(), text });
+                return self.save_settings();
+            }
+        };
+        self.chat.answer(id, refusal);
+    }
+
+    /// Answer questions from Discord, one after another.
+    fn answer_players(&mut self) {
+        while let Some(report) = self.chat.asking.as_ref().and_then(|(_, job)| job.next()) {
+            let answer = match report {
+                transcript::Report::Answer { text, .. } => text,
+                // What went wrong is nothing for players.
+                transcript::Report::Failed { text } => {
+                    self.chat.status = format!("the last question failed: {text}");
+                    "Sorry, there is no answer right now.".into()
+                }
+                _ => continue,
+            };
+            let (asked, _) = self.chat.asking.take().unwrap();
+            self.chat.answer(asked.id, &format!("> {}\n{answer}", asked.text.split_whitespace().collect::<Vec<_>>().join(" ")));
+        }
+        if self.chat.asking.is_some() {
+            return;
+        }
+        let Some(asked) = self.chat.questions.pop_front() else { return };
+        let question = Question { library: self.library.clone(), notes: self.settings.notes.clone(), about: String::new(),
+            player: true, before: Vec::new(), campaign: asked.campaign.clone(), text: asked.text.clone() };
+        let request = Request { session: self.library.clone(), engine: self.settings.summary.engine(), language: String::new(),
+            audio_keys: Vec::new(), names: Vec::new(), summary: None, pages: false, question: Some(question), recap: false,
+            corrections: Vec::new() };
+        match Job::start(&request) {
+            Ok(job) => self.chat.asking = Some((asked, job)),
+            Err(_) => self.chat.answer(asked.id, "Sorry, there is no answer right now."),
         }
     }
 
@@ -1855,7 +2132,7 @@ impl App {
         }
         let about = self.settings.campaign_about.get(campaign).map_or(String::new(), summary::About::text);
         let setting = notebook::with_pages(&about, Some(root), campaign)?;
-        let (names, summary) = (notebook::names(root, campaign), summary::load(&session.folder));
+        let (names, summary) = (notebook::names(root, campaign), summary::shared(&session.folder));
         let lines = Transcript::load(&session.folder).unwrap_or_default().lines;
         let material = summary::Material { system: "", session, lines: &lines, instructions: "", setting: &setting,
             previous: "", pages: Some(&names) };
@@ -2261,6 +2538,7 @@ impl App {
                     if self.current.and_then(|i| self.sessions.get(i)).is_some_and(|s| s.folder == folder) {
                         self.summary = None; // edits of the one that was replaced
                         self.window().set_summary(summary::load(&folder).into());
+                        self.show_approval();
                     }
                     self.update_note(&folder, NoteMode::Add);
                 }
@@ -2322,6 +2600,7 @@ impl App {
             session.rename_in_markers(old, &new);
         }
         let saved = session.save().and_then(|()| summary.map_or(Ok(()), |text| summary::save(&folder, &text)));
+        self.show_approval();
         if let Err(error) = saved {
             self.message("Can't save changes", &error.to_string());
         }
@@ -2710,6 +2989,7 @@ impl App {
         self.player.pause();
         self.remote = None;
         self.bot.link = None;
+        self.chat.stop();
         self.job = None;
         self.rows.clear();
         self.graph.close();
@@ -2933,6 +3213,21 @@ impl App {
         }
     }
 
+    /// Copy the recovery key for a minute, and ask clipboard managers not to remember it.
+    pub fn copy_key(&mut self) {
+        let window = self.window();
+        let child = command("wl-copy").args(["--foreground", "--sensitive"]).stdin(Stdio::piped()).spawn();
+        let note = match child {
+            Ok(mut child) => {
+                let _ = child.stdin.take().unwrap().write_all(window.get_encryption_key().as_bytes());
+                self.copied = Some((Running(child), Instant::now() + Duration::from_secs(60)));
+                "Copied. It disappears from the clipboard after a minute."
+            }
+            Err(_) => "Can't copy it without the program wl-copy, from the package wl-clipboard.",
+        };
+        window.set_encryption_note(note.into());
+    }
+
     pub fn show_key(&mut self) {
         let id = self.settings.encryption.key.clone();
         self.wait_for_key(Then::ShowSaved, move || vault::find(&id).map(drop));
@@ -3077,6 +3372,7 @@ impl App {
 
     pub fn tick(&mut self) {
         self.follow_bot();
+        self.follow_chat();
         self.follow_setup();
         self.follow_job();
         self.follow_answer();
@@ -3119,6 +3415,7 @@ impl App {
             self.save_now();
         }
         self.show_playback();
+        self.copied.take_if(|(_, until)| Instant::now() >= *until);
         self.follow_key();
         self.follow_conversion();
         if let Some((.., Dialog::Export(export))) = self.dialogs.front() {
@@ -3216,6 +3513,11 @@ fn connect(window: &AppWindow, app: &Shared) {
     on!(on_select_filter, |app, index| app.select_filter(index));
     on!(on_toggle_pause, |app| app.toggle_pause());
     on!(on_add_note, |app, text| app.add_note(&text));
+    on!(on_note_category_selected, |app, index| app.note_category_selected(index));
+    on!(on_private_category_toggled, |app, index, on| app.private_category_toggled(index as usize, on));
+    on!(on_chat_toggled, |app, on| app.chat_toggled(on));
+    on!(on_chat_limit_selected, |app, index| app.chat_limit_selected(index as usize));
+    on!(on_approve_summary, |app| app.approve_summary());
     on!(on_live_notes_edited, |app, text| app.live_notes_edited(&text));
     on!(on_mark, |app, text| app.mark(&text));
     on!(on_choose_folder, |app| app.choose_folder());
@@ -3248,6 +3550,7 @@ fn connect(window: &AppWindow, app: &Shared) {
     on!(on_remove_marker, |app, index| app.remove_marker(index as usize));
     on!(on_open_encryption, |app| app.open_encryption());
     on!(on_encryption_edited, |app| app.encryption_edited());
+    on!(on_copy_key, |app| app.copy_key());
     on!(on_show_key, |app| app.show_key());
     on!(on_add_key, |app, text| app.add_key(&text));
     on!(on_encryption_closed, |app, confirmed| app.encryption_closed(confirmed));

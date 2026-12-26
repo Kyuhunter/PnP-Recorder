@@ -294,3 +294,13 @@ fn corrections_are_remembered() {
     assert_eq!(about.corrections(), pairs(&[("Irena", "Ireena"), ("Strad", "Stradivari"), ("Barovia", "Barova")]));
     assert!(about.corrections.contains("nonsense") && about.text().is_empty());
 }
+
+#[test]
+fn sessions_of_older_versions_can_be_opened() {
+    let folder = std::env::temp_dir().join(format!("pnp-older-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("session.json"), r#"{"title": "Old", "created": "2025-01-01T10:00:00", "duration": 1.0,
+        "notes": "", "tracks": [], "markers": []}"#).unwrap();
+    assert_eq!(Session::load(&folder).unwrap().title, "Old");
+    std::fs::remove_dir_all(&folder).unwrap();
+}

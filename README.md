@@ -177,7 +177,8 @@ It also keeps a list of **open threads**, such as quests, promises and mysteries
 New ones are added as `- [ ]`, and settled ones are ticked off with a note on how they ended, again only if you
 agree. You can rename the page and add lines of your own.
 
-To keep secrets from the service, give a page the property `private: true`, or put text between `%%`.
+To keep secrets from the service, give a page the property `private: true` or the tag
+`private` or `secret`, or put text between `%%`.
 This doesn't apply to pages that you include with `[[Page]]` yourself.
 
 ## While you play
@@ -186,6 +187,21 @@ This doesn't apply to pages that you include with `[[Page]]` yourself.
   with "Break". A reminder appears every 15 minutes until you go on.
 - **Notes:** type into the field at the bottom and press Enter. The line is added to the session's notes with
   the time, and helps the summary later. **Add marker** marks the moment in the recording instead.
+
+### Categories and private notes
+
+Give a note a category, such as Character or Quest, and tick **Only in Obsidian** to keep it
+to yourself. Both are tags at the end of the line, so you can also type them:
+
+```
+- 0:12:04 Ireena asked for help #character
+- 0:14:30 She is lying #character #private
+```
+
+Lines with `#private` or `#secret`, and everything indented below them, stay in the app, in
+Obsidian and in the text backup. They are never sent to a language model or to Discord.
+Everything else is material for the summary. In the settings, you can make whole categories
+private by default.
 
 ### Shortcuts in every program
 
@@ -200,6 +216,28 @@ These work while a game or browser is in front, as long as PnP Recorder is open:
 
 In KDE, `install-launcher.sh` sets them up, and you can change them in the system settings under **Shortcuts**. On other desktops,
 add shortcuts for these commands by hand.
+
+## Summaries and questions in Discord
+
+1. In the settings, tick **Take commands and post summaries** under **Discord bot**.
+2. The bot needs **View Channel** and **Send Messages** in the channel. New invitations
+   include that; otherwise add it in the channel's permissions.
+3. Click **Edit…** next to the campaign and choose the channel.
+
+Check a summary on the Review tab and click **Approve and post**. If the bot isn't connected,
+it is posted later. Any change to the summary needs a new
+approval. The same goes for notes: what you change later stays hidden until you approve it.
+
+In that channel, players can use `/summary`, for the latest approved summary or the one of a
+certain session, and `/ask`. The app has to be open. Answers come from a language model, which
+for these questions only gets:
+
+- approved summaries, and approved notes of those sessions that aren't private
+- pages with the property `shared: true` that aren't private
+
+It doesn't get transcripts, the description of the campaign or anything else. You can limit
+the number of questions per day, because each one costs a little. One person can ask a third
+of them.
 
 ## Previously on…
 

@@ -9,10 +9,15 @@ use slint::{ComponentHandle, Model};
 fn main() {
     let (window, app) = App::start().unwrap();
     let (ui, begin) = (window.as_weak(), Instant::now());
+    let mut done = None;
     let _timer = start_ticking(&app, move |app| {
         let ui = ui.unwrap();
         assert_eq!(ui.get_dialog_title(), "", "{}", ui.get_dialog_text());
         if app.unfinished() == 0 {
+            let done = *done.get_or_insert_with(Instant::now);
+            if done.elapsed().as_millis() < 700 {
+                return; // the notification is sent in the background
+            }
             assert!(ui.get_after_pages() && ui.get_transcript().row_count() == 40);
             assert_eq!(ui.get_summary(), "They met [[Strahd]].");
             app.open_pages(); // the suggestions are there already

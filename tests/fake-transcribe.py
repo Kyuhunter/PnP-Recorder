@@ -11,6 +11,12 @@ if sys.argv[1:2] == ["models"]:
 request = json.loads(sys.stdin.readline())
 if request["question"]:
     question = request["question"]
+    if question["player"]:
+        assert question["about"] == "" and question["before"] == [], question
+        failed = question["text"] == "And more?"
+        print(json.dumps({"report": "failed", "text": "No credit"} if failed else
+            {"report": "answer", "text": "A [[Count]]. #private\nA vampire.", "found": "x"}), flush=True)
+        sys.exit()
     assert question["campaign"] == "Curse of Strahd" and "Ana is the game master" in question["about"], question
     if question["before"]:
         print(json.dumps({"report": "failed", "text": "Out of ideas"}), flush=True)
@@ -25,6 +31,7 @@ if request["recap"]:
     sys.exit()
 if request["summary"]:
     asked = request["summary"]["user"]
+    assert "He knows" not in asked, "that was private"
     assert request["engine"] == {"online": {"url": "https://api.anthropic.com/v1", "model": "claude-sonnet-5-6"}}
     if request["pages"]:
         with open(os.path.join(request["session"], "pages.json"), "w") as file:

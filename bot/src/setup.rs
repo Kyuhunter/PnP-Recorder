@@ -12,8 +12,8 @@ use crate::{USER_AGENT, install_crypto};
 pub const API: &str = "https://discord.com/api/v10";
 /// The recorder's former name; changing this would lose saved tokens.
 const SECRET: [&str; 4] = ["service", "dnd-recorder", "kind", "discord-bot-token"];
-/// View channels, connect, and change its own nickname.
-const PERMISSIONS: u64 = 1 << 10 | 1 << 20 | 1 << 26;
+/// View channels, send messages, connect, and change its own nickname.
+const PERMISSIONS: u64 = 1 << 10 | 1 << 11 | 1 << 20 | 1 << 26;
 
 fn save_token(token: &str) -> Result<(), String> {
     let mut child = Command::new("secret-tool").args(["store", "--label=PnP Recorder Discord bot"]).args(SECRET)
@@ -56,6 +56,7 @@ fn inquire(api: &str, token: &str) -> Result<Setup, Problem> {
         .ok_or(Problem::Other("Discord's answer makes no sense.".into()))?;
     Ok(Setup {
         saved: true,
+        public: application["bot_public"].as_bool().unwrap_or(false),
         name: application["name"].as_str().unwrap_or("Your bot").into(),
         invite: format!("https://discord.com/oauth2/authorize?client_id={id}&scope=bot&permissions={PERMISSIONS}"),
         servers: servers.as_array().into_iter().flatten().filter_map(|s| s["name"].as_str()).map(Into::into).collect(),

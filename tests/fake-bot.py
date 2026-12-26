@@ -15,6 +15,18 @@ if sys.argv[1:] == ["setup"]:
         answer = {"saved": True, "name": "Scribe", "invite": "https://discord.com/x", "servers": ["Tavern", "Keep"], "error": ""}
     print(json.dumps(answer))
     sys.exit()
+if sys.argv[1:] == ["chat"]:
+    report("channels", channels=[{"id": 2**60 + 3, "name": "#general"}, {"id": 2**60 + 5, "name": "#recaps"}])
+    for line in sys.stdin:
+        order = json.loads(line)
+        open(os.environ["E2E_SHOTS"] + "/chat", "a").write(line)
+        if order["order"] == "post":
+            report("posted", session=order["session"], error="")
+            report("summary", id="s1", channel=2**60 + 5, number=77)
+            report("summary", id="s2", channel=2**60 + 3, number=None)
+            report("question", id="q1", user=77, channel=2**60 + 5, text="Who is  Strahd?")
+            report("question", id="q2", user=77, channel=2**60 + 5, text="And more?")
+    sys.exit()
 assert sys.argv[1:] == ["serve"]
 if not os.path.exists(saved):
     report("failed", text="not set up yet", setup=True)

@@ -100,8 +100,11 @@ impl Dave {
         match op {
             21 => {
                 self.pending.insert(transition, version);
+                if let Some(session) = &mut self.session {
+                    session.prepare_transition(transition, version).map_err(|e| e.to_string())?;
+                }
                 if transition == 0 {
-                    self.execute(0);
+                    self.execute(0)?;
                 } else {
                     if version == 0 && let Some(session) = &mut self.session {
                         session.set_passthrough_mode(true, Some(DOWNGRADE_EXPIRY));
@@ -109,7 +112,7 @@ impl Dave {
                     out.push(ready(transition));
                 }
             }
-            22 => self.execute(transition),
+            22 => self.execute(transition)?,
             24 if data["epoch"].as_u64() == Some(1) => {
                 self.version = version;
                 self.reinit(out)?;
@@ -119,8 +122,11 @@ impl Dave {
         Ok(())
     }
 
-    fn execute(&mut self, transition: u16) {
-        let Some(version) = self.pending.remove(&transition) else { return };
+    fn execute(&mut self, transition: u16) -> Result<(), String> {
+        let Some(version) = self.pending.remove(&transition) else { return Ok(()) };
+        if transition > 0 && let Some(session) = &mut self.session {
+            session.execute_transition(transition).map_err(|e| e.to_string())?;
+        }
         let old = std::mem::replace(&mut self.version, version);
         if old != version && version == 0 {
             self.downgraded = true;
@@ -132,17 +138,19 @@ impl Dave {
         }
         self.reinitializing = false;
         self.last_transition = transition;
+        Ok(())
     }
 
     pub fn on_binary(&mut self, op: u8, payload: &[u8], connected: &HashSet<u64>,
         out: &mut Vec<Outgoing>) -> Result<(), String> {
         let session = self.session.as_mut().ok_or("no encryption session")?;
+        // Nobody else may get into the group. We are in it, but the server doesn't mention us.
+        let connected: Vec<u64> = connected.iter().copied().chain([self.user]).collect();
         match op {
             25 => session.set_external_sender(payload).map_err(|e| e.to_string())?,
             27 => {
                 let (kind, proposals) = payload.split_first().ok_or("message too short")?;
                 let kind = if *kind == 0 { ProposalsOperationType::APPEND } else { ProposalsOperationType::REVOKE };
-                let connected: Vec<u64> = connected.iter().copied().collect();
                 let commit = session.process_proposals(kind, proposals, Some(&connected))
                     .map_err(|e| e.to_string())?;
                 if let Some(commit) = commit {
@@ -155,11 +163,22 @@ impl Dave {
                 let result = if op == 29 {
                     session.process_commit(message).map_err(|e| e.to_string())
                 } else {
-                    session.process_welcome(message).map_err(|e| e.to_string())
+                    session.process_welcome(message, Some(&connected)).map(|()| true).map_err(|e| e.to_string())
                 };
-                if let Err(error) = result {
-                    self.recover(transition, out)?;
-                    return Err(format!("{error}; asked for new keys"));
+                // New keys work from here on, and the old ones for a little longer.
+                let result = result.and_then(|changed| {
+                    if changed {
+                        session.prepare_transition(transition, self.version).map_err(|e| e.to_string())?;
+                    }
+                    Ok(changed)
+                });
+                match result {
+                    Ok(true) => {}
+                    Ok(false) => return Ok(()), // about a group that we are not in
+                    Err(error) => {
+                        self.recover(transition, out)?;
+                        return Err(format!("{error}; asked for new keys"));
+                    }
                 }
                 if transition == 0 {
                     self.reinitializing = false;

@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::after::After;
 use crate::cleanup::Rule;
+use crate::notes::{CATEGORIES, SECRET};
 use crate::pipewire::command;
 use crate::summary;
 use crate::transcript::Choices;
@@ -30,6 +31,18 @@ pub struct Settings {
     pub bot_channel: Option<u64>,
     #[serde(default)]
     pub campaign_channels: BTreeMap<String, u64>,
+    /// Whether the bot takes commands and posts summaries, and in which channel for each campaign.
+    #[serde(default)]
+    pub chat: bool,
+    #[serde(default)]
+    pub campaign_posts: BTreeMap<String, u64>,
+    /// How many questions from Discord to answer in a day, and how many it were on the last day.
+    pub chat_limit: Option<u32>,
+    #[serde(default)]
+    pub chat_asked: (String, u32),
+    /// The tags of categories whose notes are private unless told otherwise.
+    #[serde(default)]
+    pub private_categories: Vec<String>,
     #[serde(default)]
     pub transcribe: Choices,
     #[serde(default)]
@@ -94,6 +107,11 @@ impl Settings {
     pub fn silence(&self) -> Option<Duration> {
         let seconds = self.silence.unwrap_or(300);
         (seconds > 0).then(|| Duration::from_secs(seconds.into()))
+    }
+
+    /// Whether notes in this category, counted from 0, are only for the one who writes them.
+    pub fn is_private(&self, category: usize) -> bool {
+        CATEGORIES.get(category).is_some_and(|(name, tag)| *name == SECRET || self.private_categories.iter().any(|t| t == tag))
     }
 
     pub fn save(&self) -> std::io::Result<()> {

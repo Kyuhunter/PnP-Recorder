@@ -1,5 +1,6 @@
 //! A Discord bot that receives every speaker in a voice channel separately.
 
+pub mod chat;
 pub mod dave;
 pub mod gateway;
 pub mod opus;

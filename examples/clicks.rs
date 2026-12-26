@@ -148,6 +148,12 @@ fn main() {
                 assert!(ui.get_marker_text().is_empty());
                 "hi m".chars().for_each(|c| press(c.into()));
                 ui.invoke_mark(ui.get_marker_text());
+                ui.set_note_category(8);
+                ui.invoke_note_category_selected(8);
+                assert!(ui.get_note_private()); // secrets always are
+                ui.set_note_category(0);
+                ui.invoke_note_category_selected(0);
+                assert!(!ui.get_note_private());
                 click(245.0, 580.0); // pause
                 assert!(ui.get_paused() && app.borrow().is_recording());
                 ui.invoke_live_notes_edited((ui.get_live_notes() + "By hand").into());
@@ -322,11 +328,16 @@ fn main() {
                 assert_eq!(ui.get_summary_models().row_count(), 0); // a model is entered there
                 ui.invoke_open_settings();
                 shot("models-top");
-                send(WindowEvent::PointerScrolled { position: slint::LogicalPosition::new(900.0, 400.0), delta_x: 0.0, delta_y: -530.0 });
+                send(WindowEvent::PointerScrolled { position: slint::LogicalPosition::new(900.0, 400.0), delta_x: 0.0, delta_y: -743.0 });
                 shot("models");
                 click(400.0, 439.0); // one of them
                 assert!(ui.get_online_model().starts_with("whisper-"), "{}", ui.get_online_model());
                 shot("model-chosen");
+                assert!(ui.get_chat_status().is_empty());
+                ui.set_chat_on(true);
+                ui.invoke_chat_toggled(true);
+                ui.invoke_private_category_toggled(5, true);
+                assert!(ui.get_private_categories().iter().filter(|c| c.on).map(|c| c.name).eq(["Quest"]));
                 ui.invoke_open_encryption();
                 ui.set_encryption_store(1); // move the key to 1Password
                 shot("one-password");
@@ -537,6 +548,24 @@ fn main() {
                 ui.invoke_move_closed(true);
                 assert_eq!(ui.get_dialog_text(), "");
                 assert!(ui.get_session_title().starts_with("Curse of Strahd #77 - "), "{}", ui.get_session_title());
+                // Players only see the summary once it's approved.
+                ui.set_panel(2);
+                assert_eq!((ui.get_approve_text().as_str(), ui.get_chat_status().as_str()), ("Approve", "connected"));
+                ui.invoke_edit_session_campaign();
+                assert_eq!((ui.get_campaign_post_channels().row_count(), ui.get_campaign_post_channel()), (3, 0));
+                ui.set_campaign_post_channel(2);
+                shot("campaign-channel");
+                ui.invoke_campaign_closed(true);
+                assert_eq!(ui.get_approval(), "Check the summary and your notes before players see them in #recaps.");
+                shot("approve");
+                ui.invoke_approve_summary();
+                assert_eq!(ui.get_approve_text(), "Don't post");
+                ui.set_note_category(5);
+                ui.invoke_note_category_selected(5);
+                assert!(ui.get_note_private()); // as chosen in the settings
+                ui.invoke_add_note("He knows".into());
+                assert!(ui.get_live_notes().ends_with(" He knows #quest #private\n"), "{}", ui.get_live_notes());
+                assert!(ui.get_note_category() == 0 && !ui.get_note_private());
                 ui.invoke_open_pages(); // nothing is left, so this asks for more
                 assert_eq!(ui.get_dialog_title(), "Look for news about your pages and open threads?");
                 assert!(ui.get_dialog_text().contains("in this session: Strahd."), "{}", ui.get_dialog_text());
@@ -571,7 +600,18 @@ fn main() {
                 press(Key::Escape.into());
                 assert!(!ui.get_recap_asking());
             }
-            16 | 17 => {}
+            16 => {
+                assert_eq!((ui.get_approval().as_str(), ui.get_approve_text().as_str()), ("Approved and posted in #recaps.", "Post again"));
+                assert_eq!(ui.get_chat_status(), "the last question failed: No credit");
+                ui.set_tab(1);
+                shot("posted");
+                ui.set_tab(2);
+                shot("settings-chat");
+                send(WindowEvent::PointerScrolled { position: slint::LogicalPosition::new(900.0, 400.0), delta_x: 0.0, delta_y: -330.0 });
+                shot("settings-chat-2");
+                ui.set_tab(0);
+            }
+            17 => {}
             18 => {
                 assert_eq!(ui.get_warning(), "zz-last has been silent for 2 seconds.");
                 shot("silent");

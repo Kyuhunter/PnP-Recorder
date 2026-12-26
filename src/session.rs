@@ -9,7 +9,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::capture::Capture;
 use crate::flac::BLOCKS_PER_SEC;
+use crate::notes;
 use crate::pipewire::{Kind, Source};
+use crate::summary;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Track {
@@ -93,6 +95,17 @@ pub struct Session {
     /// Whether a note was written about it. If that is gone, it was deleted on purpose.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub noted: bool,
+    /// A checksum of the summary that was approved, and of the one that was posted in Discord.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub approved: String,
+    /// The same for the notes, which players can ask about.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub approved_notes: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub posted: String,
+    /// Whether the approved summary still has to be posted.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub to_post: bool,
     /// Missing while recording, and after a crash.
     pub duration: Option<f64>,
     #[serde(default)]
@@ -121,7 +134,7 @@ impl Session {
             Some(campaign) => campaign.default_title(),
             None => local_time("Session %d %b %Y"),
         };
-        let session = Self { folder, title, campaign, created: days_ago(0),
+        let session = Self { folder, title, campaign, created: days_ago(0), approved: String::new(), approved_notes: String::new(), posted: String::new(), to_post: false,
             keep_audio: false, noted: false, duration: None, notes: String::new(), tracks: Vec::new(), markers: Vec::new() };
         session.save()?;
         Ok(session)
@@ -248,6 +261,18 @@ impl Session {
         bytes.as_chunks::<2>().0.iter().map(|b| u16::from_le_bytes(*b)).collect()
     }
 
+    /// Whether there is nothing in the notes that players may not ask about yet. Private lines don't count.
+    pub fn are_notes_approved(&self) -> bool {
+        let notes = notes::shared(&self.notes);
+        notes.trim().is_empty() || self.approved_notes == summary::checksum(&notes)
+    }
+
+    /// Whether the summary is approved the way it is now. Any change needs a new look.
+    pub fn is_approved(&self) -> bool {
+        let text = summary::load(&self.folder);
+        !text.trim().is_empty() && self.approved == summary::checksum(&text)
+    }
+
     /// Add a line to the notes, with its time.
     pub fn add_note(&mut self, time: f64, text: &str) {
         if !self.notes.is_empty() && !self.notes.ends_with('\n') {
@@ -363,7 +388,7 @@ pub fn days_ago(days: u32) -> String {
     time_ago("%Y-%m-%dT%H:%M:%S", i64::from(days) * 86400)
 }
 
-fn local_time(format: &str) -> String {
+pub fn local_time(format: &str) -> String {
     time_ago(format, 0)
 }
 

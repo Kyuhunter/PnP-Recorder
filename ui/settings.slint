@@ -9,6 +9,8 @@ component Heading inherits Text {
     vertical-alignment: bottom;
 }
 
+export struct PrivateCategory { name: string, on: bool }
+
 component Hint inherits Text {
     color: Palette.foreground;
     opacity: 0.7;
@@ -141,6 +143,13 @@ export component SettingsPage inherits ScrollView {
     in property <string> backup-status;
     in property <string> costs;
     in property <string> costs-checked;
+    in property <[PrivateCategory]> private-categories;
+    callback private-category-toggled(int, bool);
+    in-out property <bool> chat-on;
+    in property <string> chat-status;
+    in-out property <int> chat-limit;
+    callback chat-toggled(bool);
+    callback chat-limit-selected(int);
     in property <bool> can-change-shortcuts;
     callback change-shortcuts;
     callback choose-backup;
@@ -266,6 +275,20 @@ export component SettingsPage inherits ScrollView {
                     Button { text: "Set up…"; enabled: !root.recording; clicked => { root.open-bot(); } }
                 }
 
+                Setting {
+                    name: "In the chat";
+                    CheckBox { text: "Take commands and post summaries"; checked <=> root.chat-on; toggled => { root.chat-toggled(self.checked); } }
+                    Value { text: root.chat-status; opacity: 0.7; }
+                }
+                if root.chat-on: Setting {
+                    name: "Questions per day";
+                    ComboBox { width: 110px; model: ["5", "10", "20", "50", "100"]; current-index <=> root.chat-limit; selected => { root.chat-limit-selected(self.current-index); } }
+                    Rectangle { }
+                }
+                Hint {
+                    text: "Choose a channel for each campaign under Edit… next to it. Approved summaries are posted there, and players can use /summary and /ask. Questions go to the service for summaries and cost as much as in the Ask tab. Players only get answers from approved summaries, notes of those sessions that aren't private, and pages with the property “shared: true”. One person can ask a third of the questions per day. The app has to be open.";
+                }
+
                 Heading { text: "Notes in Obsidian"; }
                 Setting {
                     name: "Folder";
@@ -282,6 +305,25 @@ export component SettingsPage inherits ScrollView {
                 Hint {
                     text: (root.notes-folder == "" ? "Suggestion: " + root.notes-suggestion + ". " : "")
                         + "The app writes a note for each session of a campaign. It only updates its own text, and stops as soon as you change it. In Obsidian, open the folder with “Open folder as vault”.";
+                }
+
+                Setting {
+                    name: "Private notes";
+                    Rectangle {
+                        height: 56px;
+                        for category[i] in root.private-categories: CheckBox {
+                            x: mod(i, 4) * 145px;
+                            y: floor(i / 4) * 28px;
+                            width: 140px;
+                            height: 28px;
+                            text: category.name;
+                            checked: category.on;
+                            toggled => { root.private-category-toggled(i, self.checked); }
+                        }
+                    }
+                }
+                Hint {
+                    text: "New notes in ticked categories are only for you, unless you untick “Only in Obsidian” for one. Private notes are tagged #private or #secret, and appear in this app and in Obsidian, but never in summaries, Discord or anything else that is sent.";
                 }
 
                 Heading { text: "Transcription"; }

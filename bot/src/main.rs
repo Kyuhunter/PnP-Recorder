@@ -8,8 +8,9 @@ use std::sync::mpsc::channel;
 use std::thread;
 
 use pnp_bot::gateway::TOKEN_REJECTED;
-use pnp_bot::{Bot, Config, owner, record, serve, set_nickname, setup};
+use pnp_bot::{Bot, Config, chat, owner, record, serve, set_nickname, setup};
 use pnp_recorder::bot::Report;
+use pnp_recorder::discord;
 use pnp_recorder::settings::{Settings, default_library};
 
 const HELP: &str = "Usage:
@@ -44,7 +45,7 @@ fn parse() -> Result<Options, String> {
                 .ok_or("--minutes must be a positive number.")?),
             "--channel" => options.channel = Some(value()?.parse().map_err(|_| "--channel must be a channel ID.")?),
             "--out" => options.out = Some(value()?.into()),
-            "setup" | "serve" if options.command.is_empty() => options.command = argument,
+            "setup" | "serve" | "chat" if options.command.is_empty() => options.command = argument,
             "-h" | "--help" => { println!("{HELP}"); std::process::exit(0) }
             _ => return Err(format!("Unknown option {argument}.\n\n{HELP}")),
         }
@@ -131,6 +132,30 @@ fn serve_recorder() {
     }
 }
 
+/// Commands and posts for the recorder, which also talks on stdin and stdout.
+fn chat() {
+    handle_signals();
+    let (sender, orders) = channel();
+    thread::spawn(move || {
+        for line in std::io::stdin().lines().map_while(Result::ok) {
+            if let Ok(order) = serde_json::from_str(&line) {
+                let _ = sender.send(order);
+            }
+        }
+    });
+    let (reports, receiver) = channel();
+    let printer = thread::spawn(move || for report in receiver {
+        let mut out = std::io::stdout().lock();
+        let _ = writeln!(out, "{}", serde_json::to_string(&report).unwrap()).and_then(|()| out.flush());
+    });
+    let token = setup::read_token().and_then(|token| token.ok_or("not set up yet".into()));
+    let result = token.and_then(|token| chat::run(&Config::new(token), setup::API, &orders, &reports, &INTERRUPTED));
+    let Err(text) = result else { return }; // whatever is still being sent isn't wanted any more
+    let _ = reports.send(discord::Report::Failed { text });
+    drop(reports);
+    let _ = printer.join();
+}
+
 fn record(options: Options) -> Result<(), String> {
     let token = setup::read_token()?.ok_or_else(|| format!("No bot token saved yet. {SET_UP}"))?;
     let mut bot = Bot::connect(Config::new(token.clone()))?;
@@ -147,6 +172,8 @@ fn record(options: Options) -> Result<(), String> {
 }
 
 fn main() -> ExitCode {
+    pnp_recorder::guard::start();
+    pnp_recorder::guard::hide_memory(); // it will hold keys
     // SAFETY: called before any other thread exists. One heap instead of one per
     // thread keeps memory use down.
     unsafe { libc::mallopt(libc::M_ARENA_MAX, 1) };
@@ -158,6 +185,7 @@ fn main() -> ExitCode {
             Ok(())
         }
         "serve" => { serve_recorder(); Ok(()) }
+        "chat" => { chat(); Ok(()) }
         _ => record(options),
     });
     match result {

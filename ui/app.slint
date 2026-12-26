@@ -3,7 +3,7 @@ import { BotDialog } from "bot.slint";
 import { Choice } from "choice.slint";
 import { CleanupDialog } from "cleanup.slint";
 import { EncryptionDialog } from "encryption.slint";
-import { SettingsPage } from "settings.slint";
+import { PrivateCategory, SettingsPage } from "settings.slint";
 import { CampaignDialog, PageItem, PagesDialog } from "campaign.slint";
 import { AskPage, MessageItem } from "ask.slint";
 import { CorrectDialog, MoveDialog } from "correct.slint";
@@ -146,6 +146,7 @@ export component AppWindow inherits Window {
     in property <string> bot-name;
     in property <string> bot-servers;
     in property <string> bot-invite;
+    in property <bool> bot-public;
     in property <string> bot-error;
     in-out property <string> bot-token;
     in-out property <string> summary;
@@ -298,6 +299,22 @@ export component AppWindow inherits Window {
     in property <bool> can-change-shortcuts;
     callback change-shortcuts;
     callback add-note(string);
+    in property <[string]> note-categories;
+    in-out property <int> note-category;
+    in-out property <bool> note-private;
+    callback note-category-selected(int);
+    in property <[PrivateCategory]> private-categories;
+    callback private-category-toggled(int, bool);
+    in-out property <bool> chat-on;
+    in property <string> chat-status;
+    in-out property <int> chat-limit;
+    callback chat-toggled(bool);
+    callback chat-limit-selected(int);
+    in property <[string]> campaign-post-channels;
+    in-out property <int> campaign-post-channel;
+    in property <string> approve-text; // empty: there is nothing to approve
+    in property <string> approval;
+    callback approve-summary;
     callback live-notes-edited(string);
     callback choose-backup;
     callback stop-backup;
@@ -314,6 +331,7 @@ export component AppWindow inherits Window {
     in property <string> encryption-note;
     callback open-encryption;
     callback encryption-edited;
+    callback copy-key;
     callback show-key;
     callback add-key(string);
     callback encryption-closed(bool);
@@ -684,6 +702,14 @@ export component AppWindow inherits Window {
                         text <=> root.marker-text;
                         accepted(text) => { root.add-note(text); }
                     }
+                    ComboBox {
+                        width: 135px;
+                        enabled: root.recording;
+                        model: root.note-categories;
+                        current-index <=> root.note-category;
+                        selected => { root.note-category-selected(self.current-index); }
+                    }
+                    CheckBox { text: "Only in Obsidian"; enabled: root.recording; checked <=> root.note-private; }
                     Button {
                         text: "Add note (Enter)";
                         enabled: root.recording && root.marker-text != "";
@@ -725,6 +751,13 @@ export component AppWindow inherits Window {
             }
 
             if root.tab == 2: SettingsPage {
+                private-categories: root.private-categories;
+                private-category-toggled(i, on) => { root.private-category-toggled(i, on); }
+                chat-on <=> root.chat-on;
+                chat-status: root.chat-status;
+                chat-limit <=> root.chat-limit;
+                chat-toggled(on) => { root.chat-toggled(on); }
+                chat-limit-selected(i) => { root.chat-limit-selected(i); }
                 recording: root.recording;
                 folder: root.folder;
                 encryption: root.encryption-on;
@@ -1107,7 +1140,7 @@ export component AppWindow inherits Window {
                             if root.panel == 0: TextEdit {
                                 vertical-stretch: 1;
                                 text <=> root.notes;
-                                placeholder-text: "Notes for this session";
+                                placeholder-text: "Notes for this session. Lines with #private stay out of summaries and Discord.";
                                 wrap: word-wrap;
                                 edited => { root.edited(root.session-title, root.notes); }
                             }
@@ -1122,6 +1155,18 @@ export component AppWindow inherits Window {
                                     vertical-alignment: center;
                                 }
                                 Button { text: "Cancel"; clicked => { root.cancel-transcribe(); } }
+                            }
+                            if root.panel == 2 && root.approve-text != "": HorizontalLayout {
+                                spacing: 10px;
+                                Text {
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    text: root.approval;
+                                    color: Palette.foreground;
+                                    overflow: elide;
+                                    vertical-alignment: center;
+                                }
+                                Button { text: root.approve-text; enabled: root.summarizing == ""; clicked => { root.approve-summary(); } }
                             }
                             if root.panel == 2: TextEdit {
                                 vertical-stretch: 1;
@@ -1166,6 +1211,8 @@ export component AppWindow inherits Window {
 
     if root.campaign-asking: CampaignDialog {
         name: root.campaign-name;
+        post-channels: root.campaign-post-channels;
+        post-channel <=> root.campaign-post-channel;
         new-name <=> root.campaign-new-name;
         recording: root.recording;
         system <=> root.campaign-system;
@@ -1225,6 +1272,7 @@ export component AppWindow inherits Window {
         name: root.bot-name;
         servers: root.bot-servers;
         invite: root.bot-invite;
+        public: root.bot-public;
         error: root.bot-error;
         token <=> root.bot-token;
         check => { root.check-bot(); }
@@ -1242,6 +1290,7 @@ export component AppWindow inherits Window {
         convert <=> root.encryption-convert;
         note: root.encryption-note;
         edited => { root.encryption-edited(); }
+        copy-key => { root.copy-key(); }
         show-key => { root.show-key(); }
         add-key(text) => { root.add-key(text); }
         closed(confirmed) => { root.encryption-closed(confirmed); keys.focus(); }

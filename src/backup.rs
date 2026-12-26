@@ -50,6 +50,7 @@ fn copy(from: &Path, folder: &Path) -> io::Result<bool> {
         return Ok(false);
     }
     fs::create_dir_all(folder)?;
+    crate::guard::close_folder(folder);
     let temporary = to.with_extension("tmp");
     fs::write(&temporary, content)?;
     let _ = fs::File::options().write(true).open(&temporary).and_then(|file| file.set_modified(now.1)); // only saves work

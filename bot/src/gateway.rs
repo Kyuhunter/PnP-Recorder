@@ -26,8 +26,8 @@ pub enum GatewayEvent {
     Fatal(String),
 }
 
-const INTERESTING: [&str; 5] =
-    ["GUILD_CREATE", "VOICE_STATE_UPDATE", "VOICE_SERVER_UPDATE", "CHANNEL_CREATE", "CHANNEL_UPDATE"];
+const INTERESTING: [&str; 7] = ["GUILD_CREATE", "VOICE_STATE_UPDATE", "VOICE_SERVER_UPDATE", "CHANNEL_CREATE",
+    "CHANNEL_UPDATE", "CHANNEL_DELETE", "INTERACTION_CREATE"];
 
 pub fn id(value: &Value) -> Option<u64> {
     value.as_str()?.parse().ok()

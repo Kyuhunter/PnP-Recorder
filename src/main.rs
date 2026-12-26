@@ -1,6 +1,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use pnp_recorder::app::{App, start_ticking};
+use pnp_recorder::guard;
 use pnp_recorder::overlay;
 use pnp_recorder::pipewire::command;
 use pnp_recorder::remote::{self, Wish};
@@ -30,6 +31,7 @@ fn run_command(name: &str) -> Result<(), String> {
 }
 
 fn main() -> Result<(), slint::PlatformError> {
+    guard::start();
     // SAFETY: called before any other thread exists; the handler only stores a flag.
     unsafe {
         // One shared heap instead of one per thread keeps memory use down.

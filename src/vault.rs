@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use symphonia::core::io::MediaSource;
 
+use crate::guard;
 use crate::pipewire::command;
 use crate::session::Session;
 
@@ -120,6 +121,7 @@ static KNOWN: Mutex<Known> = Mutex::new(Known { writing: None, keys: BTreeMap::n
 
 /// Make a key known to this program only.
 pub fn remember(key: &Key) {
+    guard::hide_memory();
     KNOWN.lock().unwrap().keys.insert(key.id(), key.clone());
 }
 

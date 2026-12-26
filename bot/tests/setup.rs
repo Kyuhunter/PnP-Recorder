@@ -27,7 +27,7 @@ fn only_working_tokens_are_saved() {
         let good = lines.iter().any(|line| line.eq_ignore_ascii_case("authorization: Bot good.token"));
         let (status, body) = match lines[0].split(' ').nth(1).unwrap() {
             _ if !good => ("401 Unauthorized", "{}"),
-            "/applications/@me" => ("200 OK", r#"{"id": "42", "name": "Scribe"}"#),
+            "/applications/@me" => ("200 OK", r#"{"id": "42", "name": "Scribe", "bot_public": true}"#),
             "/users/@me/guilds" => ("200 OK", r#"[{"id": "1", "name": "Tavern"}, {"id": "2", "name": "Keep"}]"#),
             path => panic!("{path}"),
         };
@@ -43,7 +43,8 @@ fn only_working_tokens_are_saved() {
     let good = setup::run(&api, " Bot good.token\n");
     assert!(good.saved && good.error.is_empty(), "{good:?}");
     assert_eq!((good.name.as_str(), good.servers.as_slice()), ("Scribe", ["Tavern".to_owned(), "Keep".into()].as_slice()));
-    assert_eq!(good.invite, "https://discord.com/oauth2/authorize?client_id=42&scope=bot&permissions=68158464");
+    assert!(good.public);
+    assert_eq!(good.invite, "https://discord.com/oauth2/authorize?client_id=42&scope=bot&permissions=68160512");
     assert_eq!(std::fs::read_to_string(&secret).unwrap(), "good.token");
 
     setup::run(&api, "bad.token"); // doesn't replace the good one

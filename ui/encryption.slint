@@ -11,6 +11,7 @@ export component EncryptionDialog inherits Rectangle {
     in-out property <bool> convert;
     in property <string> note; // about an added key
     callback edited;
+    callback copy-key;
     callback show-key;
     callback add-key(string);
     callback closed(bool);
@@ -76,7 +77,7 @@ export component EncryptionDialog inherits Rectangle {
                         font-weight: 700;
                         wrap: word-wrap;
                     }
-                    shown := TextEdit { height: 62px; read-only: true; text: root.key; wrap: word-wrap; }
+                    TextEdit { height: 62px; read-only: true; text: root.key; wrap: word-wrap; }
                     HorizontalLayout {
                         spacing: 12px;
                         if root.key-new: CheckBox {
@@ -84,7 +85,7 @@ export component EncryptionDialog inherits Rectangle {
                             checked <=> root.saved;
                         }
                         Rectangle { horizontal-stretch: 1; }
-                        Button { text: "Copy"; clicked => { shown.select-all(); shown.copy(); } }
+                        Button { text: "Copy"; clicked => { root.copy-key(); } }
                     }
                 }
                 if root.existing != "": CheckBox { text: root.existing; checked <=> root.convert; }

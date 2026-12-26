@@ -86,6 +86,17 @@ for track in sessions[0]["tracks"][:1]: # the pause is in none of it
     import os
     peaks = os.path.getsize(first + "/" + track["file"].rsplit(".", 1)[0] + ".peaks") / 2 / 20
     assert abs(peaks - sessions[0]["duration"]) < 0.1 and peaks < 1.9, (peaks, sessions[0]["duration"])
+chat = [json.loads(line) for line in open(sys.argv[1] + "/../chat")]
+listens = [o["channels"] for o in chat if o["order"] == "listen"]
+assert listens[0] == [] and listens[-1] == [2**60 + 5], chat
+posts = [o for o in chat if o["order"] == "post"]
+assert len(posts) == 1 and posts[0]["channel"] == 2**60 + 5 and posts[0]["text"].endswith("\n\nThey met Strahd."), posts
+assert posts[0]["text"].startswith("## Curse of Strahd #77 - "), posts
+answers = {o["id"]: o["text"] for o in chat if o["order"] == "answer"}
+assert answers == {"s1": posts[0]["text"], "s2": "No campaign uses this channel.", "q1": "> Who is Strahd?\nA vampire.",
+    "q2": "> And more?\nSorry, there is no answer right now."}, answers
+assert sessions[0]["posted"] == sessions[0]["approved"] != "" and "approved" not in sessions[1], sessions
+assert "He knows #quest #private" in open(notes[1]).read(), "private notes are for Obsidian"
 copies = sorted(glob.glob(sys.argv[1] + "/../copy/*"))
 assert len(copies) == 2 and files(copies[0] + "/*.pnpa") + files(copies[0] + "/*.flac") + files(copies[0] + "/*.tmp") == [], copies
 for original in glob.glob(first + "/*.json") + glob.glob(first + "/*.md") + glob.glob(first + "/*.txt"):

@@ -2,14 +2,17 @@
 
 use std::fs::{self, File};
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use pnp_recorder::pipewire::{Running, command};
 use pnp_recorder::settings::home;
 use pnp_recorder::transcript::{LOCAL_MODELS, LocalModel};
+use pnp_recorder::vault::Key;
 use sha2::{Digest, Sha256};
+
+use crate::client::agent;
 
 fn data_folder() -> PathBuf {
     std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).filter(|p| p.is_absolute())
@@ -74,21 +77,25 @@ impl Server {
             return Err("Local transcription isn't installed yet. In the PnP-Recorder folder, run: \
                 ./install-local-transcription.sh".into());
         }
+        // Whoever doesn't know this, such as a website in a browser, can't use the server.
+        let secret = format!("/{}", Key::generate().id());
         let port = TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).map_err(|e| e.to_string())?.port();
         let threads = std::thread::available_parallelism().map_or(4, |n| (n.get() * 2 / 3).clamp(2, 8));
         // Low priority, so that everything else stays responsive.
         let child = command("nice").args(["-n", "15"]).arg(program).arg("-m").arg(model)
-            .args(["--host", "127.0.0.1", "--port", &port.to_string(), "-t", &threads.to_string(),
+            .args(["--request-path", &secret, "--host", "127.0.0.1", "--port", &port.to_string(), "-t", &threads.to_string(),
                 "--inference-path", "/v1/audio/transcriptions", "--suppress-nst", "--split-on-word", "--language", "auto"])
             .spawn().map_err(|e| format!("Can't start the local model: {e}"))?;
         let mut child = Running(child);
         let deadline = Instant::now() + Duration::from_secs(120);
-        while TcpStream::connect(("127.0.0.1", port)).is_err() {
+        // Another program could have taken the port, but it wouldn't know the way.
+        let agent = agent(Duration::from_secs(5));
+        while agent.get(format!("http://127.0.0.1:{port}{secret}/health")).call().map_or(true, |a| a.status() != 200) {
             if !matches!(child.0.try_wait(), Ok(None)) || Instant::now() > deadline {
                 return Err("The local model could not be loaded. There may not be enough free memory.".into());
             }
             std::thread::sleep(Duration::from_millis(100));
         }
-        Ok(Self { url: format!("http://127.0.0.1:{port}/v1"), _child: child })
+        Ok(Self { url: format!("http://127.0.0.1:{port}{secret}/v1"), _child: child })
     }
 }
