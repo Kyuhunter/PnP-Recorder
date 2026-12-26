@@ -123,7 +123,23 @@ pub struct Session {
     pub tracks: Vec<Track>,
     #[serde(default)]
     pub markers: Vec<Marker>,
+    /// Notes from players that nobody has approved yet. Nothing else uses them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub offers: Vec<Offer>,
 }
+
+/// A note that a player sent in Discord.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Offer {
+    pub user: u64,
+    pub from: String,
+    pub text: String,
+    /// When, if it was during the recording.
+    pub time: Option<f64>,
+}
+
+/// How many notes of one player can wait.
+const OFFERS: usize = 10;
 
 impl Session {
     pub fn create(library: &Path, title: &str, campaign: Option<Campaign>) -> io::Result<Self> {
@@ -144,7 +160,7 @@ impl Session {
             None => local_time("Session %d %b %Y"),
         };
         let session = Self { folder, title, campaign, created: days_ago(0), recorder: String::new(), approved: String::new(), approved_notes: String::new(), posted: String::new(), to_post: false,
-            keep_audio: false, noted: false, duration: None, notes: String::new(), tracks: Vec::new(), markers: Vec::new() };
+            keep_audio: false, noted: false, duration: None, notes: String::new(), tracks: Vec::new(), markers: Vec::new(), offers: Vec::new() };
         session.save()?;
         Ok(session)
     }
@@ -365,6 +381,33 @@ impl Session {
     }
 
     /// Add a line to the notes, with its time.
+    /// Let a player's note wait for approval. False if too many of theirs do.
+    pub fn offer(&mut self, offer: Offer) -> bool {
+        let free = self.offers.iter().filter(|o| o.user == offer.user).count() < OFFERS;
+        if free {
+            self.offers.push(offer);
+        }
+        free
+    }
+
+    /// Put a player's note among the others, or drop it.
+    pub fn decide(&mut self, index: usize, accept: bool) {
+        if index >= self.offers.len() {
+            return;
+        }
+        let Offer { from, text, time, .. } = self.offers.remove(index);
+        match time {
+            _ if !accept => {}
+            Some(time) => self.add_note(time, &format!("{from}: {text}")),
+            None => {
+                if !self.notes.is_empty() && !self.notes.ends_with('\n') {
+                    self.notes.push('\n');
+                }
+                self.notes += &format!("- {from}: {text}\n");
+            }
+        }
+    }
+
     pub fn add_note(&mut self, time: f64, text: &str) {
         if !self.notes.is_empty() && !self.notes.ends_with('\n') {
             self.notes.push('\n');

@@ -1,6 +1,6 @@
 import { Button, ListView, Palette } from "std-widgets.slint";
 
-export struct LineItem { time: string, speaker: string, color: color, text: string }
+export struct LineItem { time: string, speaker: string, color: color, text: string, unsure: bool }
 
 export component TranscriptView inherits VerticalLayout {
     in property <[LineItem]> lines;
@@ -11,6 +11,8 @@ export component TranscriptView inherits VerticalLayout {
     callback cancel;
     callback jump(int);
     callback correct(int);
+    in property <string> check; // what should be checked
+    callback open-check;
     spacing: 6px;
     if root.status != "": HorizontalLayout {
         vertical-stretch: 0;
@@ -59,6 +61,7 @@ export component TranscriptView inherits VerticalLayout {
                 HorizontalLayout {
                     spacing: 8px;
                     Text { text: line.time; color: Palette.foreground; opacity: 0.6; }
+                    if line.unsure: Text { text: "?"; color: #e0a100; font-weight: 700; accessible-label: "Uncertain"; }
                     Text {
                         horizontal-stretch: 1;
                         min-width: 0px;
@@ -80,6 +83,19 @@ export component TranscriptView inherits VerticalLayout {
                 Text { width: 100%; text: line.text; color: Palette.foreground; wrap: word-wrap; }
             }
         }
+    }
+    if root.lines.length > 0 && root.check != "" && root.status == "": HorizontalLayout {
+        vertical-stretch: 0;
+        spacing: 8px;
+        Text {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            text: root.check;
+            color: Palette.foreground;
+            overflow: elide;
+            vertical-alignment: center;
+        }
+        Button { text: "Check…"; clicked => { root.open-check(); } }
     }
     if root.lines.length > 0 && root.model != "": Text {
         text: "Made with " + root.model;

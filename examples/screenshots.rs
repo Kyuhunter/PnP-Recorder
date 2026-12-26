@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use pnp_recorder::app::{App, AppWindow, ImportItem, LineItem, LookupWindow, MessageItem, NoteWindow, PageItem, SourceItem};
+use pnp_recorder::app::{App, AppWindow, ImportItem, LineItem, LookupWindow, MessageItem, NoteWindow, NameItem, PageItem, SourceItem};
 use pnp_recorder::capture::to_half;
 use pnp_recorder::session::{Campaign, Marker, Session, Track, discord_identity};
 use pnp_recorder::summary::{self, About};
@@ -120,7 +120,7 @@ fn main() {
     fill(&work.join("library"));
     let about = About { system: "Dungeon World".into(), setting: "Greywater is a harbour town that sinks a little deeper every year.".into(),
         characters: "Dana is the game master. Ana plays Mira, a smuggler. Ben plays Thorin, a dwarf who hates water. Cleo plays Wren, a bard.".into(),
-        corrections: "Greywarter = Greywater".into() };
+        corrections: "Greywarter = Greywater".into(), ..Default::default() };
     let settings = json!({"library": work.join("library"), "campaign": CAMPAIGN, "campaigns": [CAMPAIGN], "campaign_about": {CAMPAIGN: about}});
     std::fs::write(work.join("config/pnp-recorder/settings.json"), settings.to_string()).unwrap();
     // Without ticking, nothing changes what is shown.
@@ -166,6 +166,20 @@ fn main() {
         ui.set_recap_threads("• Bring Joren back to Ilse (promise)\n• Who rings the harbour bell? (mystery)\n• Pay back the 40 silver to Captain Roe (debt)".into());
         ui.set_recap_has_page(true);
         shot("recap");
+        ui.set_recap_story(true);
+        let threads = ui.get_recap_threads();
+        ui.set_recap_threads("".into());
+        ui.set_recap_update(true);
+        ui.set_recap_about(format!("The whole campaign up to “{CAMPAIGN} #11 - 2026-11-15”. What is new since then: 1 summary, up to “{CAMPAIGN} #12 - 2026-12-16”.").as_str().into());
+        ui.set_recap_how("Claude, claude-sonnet-5-6 gets this text, 1 summary and what you entered about the campaign. Sessions without a summary are left out.".into());
+        ui.set_recap_text("## The sinking town\nIt began with a letter from [[Greywater]], a harbour town that sinks a little deeper every year. [[Mira]], [[Thorin]] and \
+            [[Wren]] came for the pay and stayed for the fog.\n\n## The silent bell\nWhen the harbour bell fell silent, the fog came in and no ship could leave. \
+            [[Captain Roe]] lent the group 40 silver to find out who had taken it. The trail led to the lighthouse.\n\n\
+            Now the group stands at its door, and the tide is going out.".into());
+        shot("story");
+        ui.set_recap_story(false);
+        ui.set_recap_threads(threads);
+        ui.set_recap_update(false);
         ui.set_recap_preparing(true);
         ui.set_recap_about(format!("What matters for the session after “{CAMPAIGN} #12 - 2026-12-16”. Only for you: it is never shown in Discord.").as_str().into());
         ui.set_recap_how("Claude, claude-sonnet-5-6 gets the latest 3 summaries, the open threads, your notes from the latest session, the pages that came up \
@@ -185,9 +199,31 @@ fn main() {
         ui.set_transcript(list(LINES.iter().enumerate().map(|(i, (who, text))| {
             let (r, g, b) = [(76, 141, 255), (47, 158, 120), (229, 140, 50), (180, 100, 220)][*who];
             LineItem { time: format!("0:{}:{:02}", 14 + (8 + 7 * i) / 60, (8 + 7 * i) % 60).as_str().into(), speaker: SPOKEN[*who].into(),
-                color: slint::Color::from_rgb_u8(r, g, b), text: (*text).into() }
+                color: slint::Color::from_rgb_u8(r, g, b), text: (*text).into(), unsure: i == 1 }
         }).collect()));
+        ui.set_transcript_check("2 names and 9 uncertain passages to check".into());
         shot("review");
+        let name = |change: &str, details: &str, chosen| NameItem { change: change.into(), details: details.into(), chosen };
+        ui.set_names(list(vec![
+            name("Jorren → Joren", "3 times, such as: Jorren took the bell, didn't he?", true),
+            name("Grey Water → Greywater", "Once, such as: How do we get back to Grey Water?", true),
+            name("Thoren → Thorin", "2 times, such as: Thoren goes first.", false),
+        ]));
+        ui.set_names_asking(true);
+        shot("names");
+        ui.set_names_asking(false);
+        ui.set_correct_line(format!("0:14:15 {}", SPOKEN[LINES[1].0]).as_str().into());
+        ui.set_correct_text(LINES[1].1.into());
+        ui.set_correct_unsure("The model wasn't sure about “lantern”.".into());
+        ui.set_correct_position("Passage 1 of 9, the most doubtful ones first".into());
+        ui.set_correct_campaign(CAMPAIGN.into());
+        ui.set_correct_asking(true);
+        shot("passage");
+        ui.set_correct_asking(false);
+        ui.set_offers(list(["0:52:15 Mira: We promised Ilse to be back before low tide", "Wren: The bell has a crack, I looked at it"].map(SharedString::from).to_vec()));
+        ui.set_panel(0);
+        shot("offers");
+        ui.set_offers(list(Vec::new()));
         ui.set_panel(3);
         ui.invoke_open_statistics();
         shot("statistics");

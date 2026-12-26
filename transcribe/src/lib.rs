@@ -21,7 +21,7 @@ use pnp_recorder::transcript::{Engine, Line, Transcript};
 use serde::{Deserialize, Serialize};
 
 use client::Client;
-use speech::{Turn, assign, find_turns, is_sound, pack, seconds, wav};
+use speech::{Said, Turn, assign, find_turns, is_sound, pack, seconds, wav};
 
 const PARTIAL: &str = "transcript.partial";
 /// How many requests an online service gets at once.
@@ -30,13 +30,13 @@ const PARALLEL: usize = 4;
 /// Work that is already done, so that an interruption costs nothing.
 struct Partial {
     file: File,
-    done: HashMap<String, Vec<String>>,
+    done: HashMap<String, Vec<Said>>,
 }
 
 #[derive(Serialize, Deserialize)]
 struct Done {
     request: String,
-    texts: Vec<String>,
+    texts: Vec<Said>,
 }
 
 impl Partial {
@@ -58,7 +58,7 @@ impl Partial {
         Ok(partial)
     }
 
-    fn add(&mut self, request: String, texts: Vec<String>) -> std::io::Result<()> {
+    fn add(&mut self, request: String, texts: Vec<Said>) -> std::io::Result<()> {
         let done = Done { request, texts };
         writeln!(self.file, "{}", serde_json::to_string(&done)?)?;
         self.done.insert(done.request, done.texts);
@@ -127,10 +127,10 @@ pub fn run(folder: &Path, client: &Client, engine: &Engine, language: &str, prog
 
     let mut lines: Vec<Line> = Vec::new();
     for request in &requests {
-        for (turn, text) in request.iter().zip(&partial.done[&key(request)]) {
-            if !is_sound(text) {
+        for (turn, said) in request.iter().zip(&partial.done[&key(request)]) {
+            if !is_sound(&said.text) {
                 lines.push(Line { npc: String::new(), start: seconds(turn.start), end: seconds(turn.end),
-                    speaker: session.in_game_name(&session.tracks[turn.track]).into(), text: text.clone(),
+                    speaker: session.in_game_name(&session.tracks[turn.track]).into(), text: said.text.clone(), unsure: said.unsure.clone(),
                     track: session.tracks[turn.track].file.clone() });
             }
         }
@@ -141,7 +141,9 @@ pub fn run(folder: &Path, client: &Client, engine: &Engine, language: &str, prog
         Engine::Online { url, model } => format!("{model} at {}",
             pnp_recorder::transcript::allowed_host(url).unwrap_or(url)),
     };
-    Transcript { npcs: false, model, lines }.save(folder).map_err(problem)?;
+    let mut transcript = Transcript { npcs: false, model, lines };
+    transcript.limit_doubts();
+    transcript.save(folder).map_err(problem)?;
     let _ = fs::remove_file(folder.join(PARTIAL));
     Ok(())
 }

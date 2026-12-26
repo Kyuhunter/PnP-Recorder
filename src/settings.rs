@@ -80,6 +80,9 @@ pub struct Settings {
     /// What preparations should look at.
     #[serde(default)]
     pub preparation_wishes: String,
+    /// How the story so far should be told.
+    #[serde(default)]
+    pub story_wishes: String,
     /// Warn when a source is silent for this many seconds, or never if 0. None is the default.
     pub silence: Option<u32>,
     /// What to do after a recording, and the sessions where that isn't finished.

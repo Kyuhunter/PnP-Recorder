@@ -28,6 +28,7 @@ pub mod remote;
 pub mod service_key;
 pub mod session;
 pub mod settings;
+pub mod spelling;
 pub mod statistics;
 pub mod summary;
 pub mod threads;

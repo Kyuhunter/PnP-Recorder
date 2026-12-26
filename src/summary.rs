@@ -59,6 +59,9 @@ pub struct About {
     pub characters: String,
     /// What transcripts get wrong, as lines like "Strad → Strahd". No model gets this.
     pub corrections: String,
+    /// Words that resemble names, but are right.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub right: Vec<String>,
 }
 
 /// Words that begin sentences and lists, but no names.

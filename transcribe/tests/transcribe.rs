@@ -15,7 +15,7 @@ use pnp_recorder::transcript::{Engine, Transcript, allowed_host};
 use pnp_transcribe::client::Client;
 use pnp_transcribe::local::save_checked;
 use pnp_transcribe::run;
-use pnp_transcribe::speech::{MAX_BLOCKS, Piece, Turn, assign, find_turns, is_sound, offsets, pack, seconds};
+use pnp_transcribe::speech::{MAX_BLOCKS, Piece, Said, Turn, assign, find_turns, is_sound, offsets, pack, seconds};
 
 /// Two people taking turns, given as (from, to, pitch) in seconds, and a muted one.
 fn session(name: &str) -> PathBuf {
@@ -178,10 +178,12 @@ fn text_goes_to_the_right_turn() {
     let request = pack(turns, true).remove(0);
     let at = offsets(&request);
     assert_eq!((request.len(), at[1], seconds(40)), (3, 2.8, 2.0));
-    let piece = |start: f64, end: f64, text: &str| Piece { span: Some((start, end)), text: text.into() };
+    let piece = |start: f64, end: f64, text: &str| Piece { span: Some((start, end)), text: text.into(), unsure: vec![(text.trim().into(), 0.1)] };
+    let texts = |said: Vec<Said>| said.into_iter().map(|said| said.text).collect::<Vec<_>>();
     let pieces = [piece(0.0, 1.0, " a"), piece(1.0, 2.4, " b"), piece(2.5, 4.8, " c"), piece(at[2], 9.0, " d")];
-    assert_eq!(assign(&request, &pieces), ["a b", "c", "d"]);
-    assert_eq!(assign(&request[..1], &[Piece { span: None, text: " all ".into() }]), ["all"]);
+    assert_eq!(assign(&request, &pieces)[0].unsure, [("a".to_owned(), 0.1), ("b".to_owned(), 0.1)]);
+    assert_eq!(texts(assign(&request, &pieces)), ["a b", "c", "d"]);
+    assert_eq!(texts(assign(&request[..1], &[Piece { span: None, text: " all ".into(), unsure: Vec::new() }])), ["all"]);
     assert!(is_sound("[Music]") && is_sound(" (laughs).") && is_sound("...") && !is_sound("(He) nods (twice)"));
     assert!(!is_sound("Hallo [lacht]") && is_sound(""));
 }
@@ -328,4 +330,16 @@ fn the_helper_refuses_services_that_the_privacy_setting_forbids() {
     assert!(ask(r#""privacy":"eu","#).contains("There is no API key"));
     let said = ask(""); // must not be taken for "worldwide"
     assert!(!said.contains("There is no API key"), "{said}");
+}
+
+#[test]
+fn doubts_are_about_words_if_possible() {
+    use pnp_transcribe::client::doubts;
+    use serde_json::json;
+    let word = |text: &str, sure: f64| json!({ "word": text, "probability": sure });
+    let segment = json!({ "text": " Hallo Barowja, das ist gut.", "avg_logprob": -2.0, "words": [word(" Hallo", 0.9), word(" Bar", 0.8),
+        word("owja", 0.2), word(",", 0.1), word(" das", 0.1), word(" ist", 0.9), word(" gute", 0.9), word(".", 0.1)] });
+    assert_eq!(doubts(&segment), [("Barowja".to_owned(), 0.2)]);
+    assert_eq!(doubts(&json!({ "text": " All of it ", "avg_logprob": -2.0 }))[0].0, "All of it");
+    assert!(doubts(&json!({ "text": "Fine", "avg_logprob": -0.2 })).is_empty() && doubts(&json!({ "text": "Unknown" })).is_empty());
 }

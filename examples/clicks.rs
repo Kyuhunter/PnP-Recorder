@@ -622,8 +622,26 @@ fn main() {
                 assert_eq!((ui.get_pages_asking(), ui.get_dialog_text().as_str()), (false, "Saved 3 changes."));
                 shot("pages-added");
                 press(Key::Return.into());
-                // Correct a line, and a word everywhere.
+                // Misheard names, and then what the model wasn't sure about.
                 ui.set_panel(1);
+                assert_eq!(ui.get_transcript_check(), "1 name and 2 uncertain passages to check");
+                shot("to-check");
+                ui.invoke_open_check();
+                let name = ui.get_names().row_data(0).unwrap();
+                assert!(ui.get_names_asking() && name.chosen && name.change == "Straahd → Strahd", "{name:?}");
+                shot("names");
+                ui.invoke_names_closed(true);
+                assert!(ui.get_transcript().row_data(5).unwrap().text.ends_with(" Strahd!"));
+                assert!(!ui.get_names_asking() && ui.get_correct_asking() && ui.get_correct_text().starts_with("7: "));
+                assert_eq!(ui.get_correct_position(), "Passage 1 of 2, the most doubtful ones first");
+                assert_eq!(ui.get_correct_unsure(), "The model wasn't sure about “pillars”.");
+                shot("passage");
+                ui.invoke_correct_closed(true);
+                assert!(ui.get_correct_position().starts_with("Passage 2 of 2") && ui.get_correct_text().starts_with("9: "));
+                ui.invoke_skip_passage();
+                assert!(!ui.get_correct_asking() && !ui.get_playing());
+                assert_eq!(ui.get_transcript_check(), "1 uncertain passage to check");
+                // Correct a line, and a word everywhere.
                 let said = ui.get_transcript().row_data(1).unwrap().text;
                 let word = said.split(' ').next().unwrap().to_owned();
                 ui.invoke_open_correct(0);
@@ -644,7 +662,7 @@ fn main() {
                 assert_eq!(ui.get_transcript().row_count(), 39);
                 shot("corrected");
                 ui.invoke_edit_session_campaign();
-                assert_eq!(ui.get_campaign_corrections(), format!("{word} → Vallaki"));
+                assert_eq!(ui.get_campaign_corrections(), format!("Straahd → Strahd\n{word} → Vallaki"));
                 shot("campaign-corrections");
                 ui.invoke_campaign_closed(true);
                 // Out of its campaign, and back with another number.
@@ -731,6 +749,19 @@ fn main() {
                 assert!(std::fs::read_to_string(page).unwrap().contains("private: true"));
                 press(Key::Return.into());
                 press(Key::Escape.into());
+                ui.invoke_open_story();
+                assert!(ui.get_recap_story() && ui.get_recap_text().is_empty() && !ui.get_recap_update(), "{}", ui.get_recap_about());
+                ui.set_recap_wishes("like a saga".into());
+                ui.invoke_write_recap();
+                for _ in 0..100 {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                    app.borrow_mut().tick();
+                    if ui.get_recap_status().is_empty() { break; }
+                }
+                assert_eq!(ui.get_recap_text(), "It began with [[Strahd]].");
+                assert!(ui.get_recap_has_page() && ui.get_recap_about().contains("up to “Curse of Strahd #77"), "{}", ui.get_recap_about());
+                shot("story");
+                press(Key::Escape.into());
                 ui.invoke_open_recap(false);
                 assert_eq!(ui.get_recap_text(), "Changed by hand"); // each has its own
                 press(Key::Escape.into());
@@ -739,6 +770,8 @@ fn main() {
                 assert_eq!((ui.get_approval().as_str(), ui.get_approve_text().as_str()), ("Approved and posted in #recaps.", "Post again"));
                 assert_eq!(ui.get_chat_status(), "the last question failed: No credit");
                 ui.set_tab(1);
+                ui.set_panel(0);
+                assert_eq!((ui.get_offers().row_count(), ui.get_dialog_text().as_str()), (0, "")); // it's for the running session
                 shot("posted");
                 ui.set_tab(2);
                 shot("settings-chat");

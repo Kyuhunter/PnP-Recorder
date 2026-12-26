@@ -61,8 +61,9 @@ Written in Rust and light on memory: about 25 MB while recording two sources.
   The app suggests updates, and you decide.
 - Import old notes, and let a model sort them into pages if you like.
 - Ask questions about everything that happened.
-- A recap to read aloud, and a private page to prepare the next session.
-- Players can use `/summary`, `/ask` and `/recap` in Discord. They only learn what you approved or shared. `/privacy` shows them where their voices and texts go.
+- A recap to read aloud, the story of the whole campaign so far, and a private page to prepare the next session.
+- Uncertain passages and misheard names of a transcript to check, as long as there is audio.
+- Players can use `/summary`, `/ask`, `/recap` and `/note` in Discord. They only learn what you approved or shared. `/privacy` shows them where their voices and texts go.
 - A backup of all text in a second folder.
 
 ![Questions about a campaign](docs/images/ask.png)
@@ -326,9 +327,27 @@ It doesn't get transcripts, the description of the campaign or anything else. Yo
 the number of questions per day, because each one costs a little. One person can ask a third
 of them.
 
+With `/note`, players send a note for the session. It waits on the session's **Notes** tab until you add or drop it, and nothing
+else uses it before.
+
 `/privacy` shows how the app is set up right now: the privacy level, whether a recording is running, who makes transcripts
 and summaries, whether new audio is encrypted, and when it's deleted. Only the one who used it sees the reply. It costs
 nothing and involves no model. Addresses you entered under **Other…** are only called "another service".
+
+## Checking a transcript
+
+![Checking an uncertain passage](docs/images/passage.png)
+
+Below a transcript, the app tells how many names and uncertain passages there are to check. **Check…** first lists words that
+resemble a name from your pages or campaign, such as "Strad" and "Strahd". Then it plays the passages that the speech model
+was least sure about, up to 40, so that you can correct them. Do this before the audio is deleted. Uncertain passages are only
+known for models on this computer and for services that tell how sure they are, such as Groq.
+
+## The story so far
+
+**Story so far…** on the Record tab tells the whole campaign in one text, made from all summaries. After new sessions, bring it
+up to date. With a notes folder, it is also a page there. Another page, **NPCs**, lists whom the game master has spoken as, and
+in which sessions.
 
 ## Previously on…
 

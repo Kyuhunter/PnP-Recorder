@@ -1,0 +1,37 @@
+import { Button, CheckBox, ScrollView } from "std-widgets.slint";
+import { Label, Window } from "summary.slint";
+
+export struct NameItem { change: string, details: string, chosen: bool }
+
+// Lets people decide which words are misheard names.
+export component NamesDialog inherits Window {
+    in property <[NameItem]> names;
+    in-out property <bool> forget;
+    callback toggled(int, bool);
+    callback done(bool);
+    title: "Are these misheard names?";
+    wide: 700px;
+    closed => { root.done(false); }
+    Label { text: "These words resemble names from your pages and campaign. Ticked ones are replaced in this session's transcript and summary, and in future transcripts of the campaign."; }
+    ScrollView {
+        vertical-stretch: 1;
+        min-height: 100px;
+        preferred-height: root.names.length * 62px;
+        VerticalLayout {
+            alignment: start;
+            padding-right: 14px;
+            spacing: 8px;
+            for name[i] in root.names: VerticalLayout {
+                CheckBox { text: name.change; checked: name.chosen; toggled => { root.toggled(i, self.checked); } }
+                Label { text: name.details; opacity: 0.7; wrap: no-wrap; overflow: elide; min-width: 0px; }
+            }
+        }
+    }
+    CheckBox { text: "The others are right. Don't suggest them again"; checked <=> root.forget; }
+    HorizontalLayout {
+        alignment: end;
+        spacing: 8px;
+        Button { text: "Replace ticked"; primary: true; clicked => { root.done(true); } }
+        Button { text: "Cancel"; clicked => { root.done(false); } }
+    }
+}

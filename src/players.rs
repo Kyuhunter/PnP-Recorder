@@ -120,6 +120,20 @@ pub fn names_of(sessions: &[Session], campaign: &str, about: &summary::About, us
     names
 }
 
+/// What a session's notes call someone on Discord: their character, or whatever they are known as.
+pub fn known_as(sessions: &[Session], campaign: &str, user: u64, name: &str) -> String {
+    let identity = discord_identity(user);
+    let known = sessions.iter().filter(|s| s.campaign.as_ref().is_some_and(|c| c.name == campaign))
+        .find_map(|s| s.tracks.iter().find(|track| track.identity == identity).map(|track| s.in_game_name(track).to_owned()));
+    let name = clean_note(&known.unwrap_or(name.into())).replace([':', '#', '[', ']'], "");
+    if name.trim().is_empty() { "A player".into() } else { name.trim().chars().take(40).collect() }
+}
+
+/// A player's note on one line, and without marks that would hide what follows.
+pub fn clean_note(text: &str) -> String {
+    text.replace("%%", " ").split_whitespace().collect::<Vec<_>>().join(" ").chars().take(500).collect()
+}
+
 /// Asks for a recap for one character.
 pub fn recap(names: &[String]) -> String {
     let names: Vec<_> = names.iter().map(|name| name.split_whitespace().collect::<Vec<_>>().join(" ")).collect();

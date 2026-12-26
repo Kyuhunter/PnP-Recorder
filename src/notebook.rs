@@ -183,7 +183,8 @@ fn link_sessions(root: &Path, campaign: &str) -> io::Result<()> {
     let mut sessions: Vec<_> = notes(&folder).into_iter().filter(|path| *path != page).filter_map(|path| {
         let text = fs::read_to_string(&path).ok()?;
         let id = text.split_once(&format!("{MARK} "))?.1.split(' ').next()?.to_owned();
-        Some((id, stem(&path)))
+        // Other blocks aren't sessions, whose IDs begin with a date.
+        id.starts_with(|c: char| c.is_ascii_digit()).then(|| (id, stem(&path)))
     }).collect();
     sessions.sort();
     let links: String = sessions.iter().map(|(_, name)| format!("- [[{name}]]\n")).collect();
@@ -196,6 +197,27 @@ fn link_sessions(root: &Path, campaign: &str) -> io::Result<()> {
         Err(error) => return Err(error),
     };
     write(&page, &text)
+}
+
+/// The page that holds a block of the app, wherever it is in the campaign's folder.
+pub fn own_page(root: &Path, campaign: &str, id: &str) -> Option<PathBuf> {
+    let start = start(id);
+    notes(&campaign_folder(root, campaign)).into_iter().find(|path| fs::read_to_string(path).is_ok_and(|text| text.contains(&start)))
+}
+
+/// Write a page that the app looks after, until people change what it wrote.
+pub fn write_own(root: &Path, campaign: &str, id: &str, name: &str, content: &str) -> io::Result<Outcome> {
+    if !root.is_dir() {
+        return Err(io::Error::new(io::ErrorKind::NotFound, format!("{} does not exist.", root.display())));
+    }
+    if let Some(path) = own_page(root, campaign, id) {
+        let Some(text) = replace(&fs::read_to_string(&path)?, id, content, Mode::Update) else { return Ok(Outcome::Left) };
+        return write(&path, &text).map(|()| Outcome::Written);
+    }
+    let folder = campaign_folder(root, campaign);
+    let path = (1..).map(|n| folder.join(if n == 1 { format!("{name}.md") } else { format!("{name} {n}.md") }))
+        .find(|path| !path.exists()).unwrap();
+    write(&path, &block(id, content)).map(|()| Outcome::Written)
 }
 
 fn campaign_property(name: &str) -> String {

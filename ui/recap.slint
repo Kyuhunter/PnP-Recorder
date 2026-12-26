@@ -5,6 +5,8 @@ import { Label, Window } from "summary.slint";
 export component RecapDialog inherits Window {
     in property <bool> preparing; // for the game master, instead of a recap
     in property <bool> has-notes;
+    in property <bool> story; // about the whole campaign
+    in property <bool> update; // there are newer sessions
     callback save-page;
     in property <string> about; // which sessions it covers
     in property <string> how; // empty: it can't be written yet
@@ -16,14 +18,14 @@ export component RecapDialog inherits Window {
     callback write;
     callback cancel;
     callback open-page;
-    title: root.preparing ? "Prepare the next session" : "Previously on…";
+    title: root.story ? "The story so far" : root.preparing ? "Prepare the next session" : "Previously on…";
     wide: 760px;
     Label { text: root.about; }
     if root.how != "" || root.text != "": TextEdit {
         vertical-stretch: 1;
         min-height: 120px;
-        preferred-height: root.preparing ? 340px : 270px;
-        font-size: root.preparing ? 14px : 16px;
+        preferred-height: root.preparing || root.story ? 340px : 270px;
+        font-size: root.preparing || root.story ? 14px : 16px;
         text <=> root.text;
         wrap: word-wrap;
         read-only: root.status != "";
@@ -34,11 +36,11 @@ export component RecapDialog inherits Window {
             horizontal-stretch: 1;
             text <=> root.wishes;
             enabled: root.status == "";
-            placeholder-text: root.preparing ? "What to focus on, such as: the ball in Vallaki" : "Wishes, such as: dramatic, at most 100 words";
+            placeholder-text: root.story ? "Wishes, such as: like a chronicle, at most 800 words" : root.preparing ? "What to focus on, such as: the ball in Vallaki" : "Wishes, such as: dramatic, at most 100 words";
         }
         if root.status == "": Button {
-            text: root.text == "" ? "Write it" : "Write it again";
-            primary: root.text == "";
+            text: root.text == "" ? "Write it" : root.update ? "Bring it up to date" : "Write it again";
+            primary: root.text == "" || root.update;
             clicked => { root.write(); }
         }
         if root.status != "": Label { text: root.status; vertical-alignment: center; }
@@ -57,7 +59,7 @@ export component RecapDialog inherits Window {
     HorizontalLayout {
         spacing: 8px;
         if root.preparing && root.has-notes && root.text != "" && root.status == "": Button { text: "Save as a private page"; clicked => { root.save-page(); } }
-        if root.has-page && !root.preparing: Button { text: "Show the list in Obsidian"; clicked => { root.open-page(); } }
+        if root.has-page && !root.preparing: Button { text: root.story ? "Show it in Obsidian" : "Show the list in Obsidian"; clicked => { root.open-page(); } }
         Rectangle { horizontal-stretch: 1; }
         Button { text: "Close"; clicked => { root.closed(); } }
     }

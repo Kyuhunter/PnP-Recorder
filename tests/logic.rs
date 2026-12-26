@@ -491,7 +491,7 @@ fn transcripts_tell_whom_the_game_master_speaks_as() {
     session.tracks = vec![Track { gm: true, ..Track::new("Dana", "bot-1.flac".into(), "discord:1".into()) },
         Track { character: "Thorin".into(), ..Track::new("Ben", "bot-2.flac".into(), "discord:2".into()) }];
     session.save().unwrap();
-    let line = |track: &str, text: &str| Line { start: 0.0, end: 1.0, speaker: String::new(), track: track.into(), text: text.into(), npc: String::new() };
+    let line = |track: &str, text: &str| Line { start: 0.0, end: 1.0, speaker: String::new(), track: track.into(), text: text.into(), npc: String::new(), unsure: Vec::new() };
     let folder = session.folder.clone();
     Transcript { model: "x".into(), npcs: false, lines: vec![line("bot-1.flac", "The door opens."), line("bot-2.flac", "Hello?"),
         line("bot-1.flac", "Who goes there?"), line("bot-1.flac", "Bring him back.")] }.save(&folder).unwrap();
@@ -518,5 +518,60 @@ fn transcripts_tell_whom_the_game_master_speaks_as() {
     assert_eq!(speakers()[2], "GM as Elsa");
     session.set_role(0, "Mira", false); // not the game master after all
     assert_eq!(Transcript::load_for(&session).unwrap().unwrap().lines[2].speaker, "Mira");
+    fs::remove_dir_all(library).unwrap();
+}
+
+#[test]
+fn misheard_names_are_found() {
+    use pnp_recorder::spelling::suspects;
+    use pnp_recorder::transcript::Line;
+    let line = |text: &str| Line { start: 0.0, end: 1.0, speaker: "Ben".into(), track: String::new(), text: text.into(), npc: String::new(), unsure: Vec::new() };
+    let lines = [line("Strad ist in Barofia."), line("Das ist Strads Schloss, und Ireena wartet. Der Strand ist leer."), line("Wir sind in Bar Ovia, sagt Strahds Diener.")];
+    let names = ["Strahd von Zarovich", "Barovia", "Ireena", "Jo"].map(String::from);
+    let found = suspects(&lines, &names, &[]);
+    let short: Vec<_> = found.iter().map(|s| (s.from.as_str(), s.to.as_str(), s.same, s.count)).collect();
+    assert_eq!(short, [("Strad", "Strahd", true, 2), ("Bar Ovia", "Barovia", true, 1), ("Barofia", "Barovia", false, 1), ("Strand", "Strahd", false, 1)]);
+    assert_eq!(found[0].example, "Strad ist in Barofia.");
+    assert_eq!(suspects(&lines, &names, &["Strand".into()]).len(), 3); // was looked at before
+    assert!(suspects(&lines, &[], &[]).is_empty());
+}
+
+#[test]
+fn only_the_greatest_doubts_remain() {
+    use pnp_recorder::transcript::{Line, Transcript};
+    let lines = (0..100).map(|i| Line { start: f64::from(i), end: 0.0, speaker: String::new(), track: String::new(), text: "Strad came".into(), npc: String::new(),
+        unsure: if i % 2 == 0 { vec![("Strad".into(), 0.4 - i as f32 / 1000.0)] } else { Vec::new() } }).collect();
+    let mut transcript = Transcript { lines, ..Default::default() };
+    assert_eq!(transcript.doubtful()[..2], [98, 96]);
+    transcript.limit_doubts();
+    assert_eq!((transcript.doubtful().len(), transcript.lines[0].unsure.len()), (40, 0));
+    transcript.replace("Strad", "Strahd"); // that settles it
+    assert!(transcript.doubtful().is_empty());
+}
+
+#[test]
+fn players_can_offer_notes() {
+    use pnp_recorder::players::{clean_note, known_as};
+    use pnp_recorder::session::{Offer, discord_identity};
+    let library = std::env::temp_dir().join(format!("pnp-offers-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&library);
+    let mut session = Session::create(&library, "", Some(Campaign { name: "Curse".into(), number: 1 })).unwrap();
+    session.tracks = vec![Track { character: "Thorin".into(), ..Track::new("ben_2", "bot-1.flac".into(), discord_identity(8)) }];
+    let sessions = [session.clone()];
+    assert_eq!((known_as(&sessions, "Curse", 8, "x"), known_as(&sessions, "Curse", 9, "Eve: #1")), ("Thorin".into(), "Eve 1".into()));
+    assert_eq!((known_as(&sessions, "Other", 8, " "), clean_note("a\n- %%b")), ("A player".into(), "a - b".into()));
+
+    let offer = |user, text: &str, time| Offer { user, from: "Thorin".into(), text: text.into(), time };
+    session.notes = "Mine".into();
+    assert!(session.offer(offer(8, "We owe Roe", Some(65.0))) && session.offer(offer(8, "Nonsense", None)) && session.offer(offer(8, "Later", None)));
+    session.save().unwrap();
+    let mut session = Session::load(&session.folder).unwrap();
+    assert_eq!((session.offers.len(), session.notes.as_str()), (3, "Mine")); // not before they are approved
+    session.decide(1, false);
+    session.decide(0, true);
+    session.decide(0, true);
+    session.decide(0, true); // there is none
+    assert_eq!(session.notes, "Mine\n- 0:01:05 Thorin: We owe Roe\n- Thorin: Later\n");
+    assert!((0..10).all(|_| session.offer(offer(8, "x", None))) && !session.offer(offer(8, "x", None)) && session.offer(offer(9, "x", None)));
     fs::remove_dir_all(library).unwrap();
 }

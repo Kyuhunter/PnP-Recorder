@@ -165,9 +165,36 @@ fn request<B>(headers: &[(&str, &str)], attempts: u32, new: impl Fn() -> ureq::R
     }
 }
 
+/// Below this, about half of the words were wrong in a test with German speech.
+const SURE: f64 = 0.5;
+
+/// What the model wasn't sure about: words if it tells, or else the whole segment.
+pub fn doubts(segment: &Value) -> Vec<(String, f32)> {
+    let Some(parts) = segment["words"].as_array() else {
+        let sure = segment["avg_logprob"].as_f64().map_or(1.0, f64::exp);
+        let text = segment["text"].as_str().unwrap_or("").trim();
+        return if sure < SURE && !text.is_empty() { vec![(text.into(), sure as f32)] } else { Vec::new() };
+    };
+    let mut words: Vec<(String, f64)> = Vec::new();
+    for part in parts { // these can be parts of words, which begin with a space
+        let (Some(text), sure) = (part["word"].as_str(), part["probability"].as_f64().unwrap_or(1.0)) else { continue };
+        match words.last_mut() {
+            Some((word, least)) if !text.starts_with(' ') => {
+                word.push_str(text);
+                // Commas and full stops are often a matter of taste.
+                *least = if text.chars().any(char::is_alphanumeric) { least.min(sure) } else { *least };
+            }
+            _ => words.push((text.into(), sure)),
+        }
+    }
+    words.into_iter().map(|(word, sure)| (word.trim_matches(|c: char| !c.is_alphanumeric()).to_owned(), sure as f32))
+        // Short words rarely matter.
+        .filter(|(word, sure)| f64::from(*sure) < SURE && word.chars().count() > 3).collect()
+}
+
 fn pieces(json: &Value) -> Option<Vec<Piece>> {
     let Some(segments) = json["segments"].as_array().filter(|segments| !segments.is_empty()) else {
-        return Some(vec![Piece { span: None, text: json["text"].as_str()?.into() }]);
+        return Some(vec![Piece { span: None, text: json["text"].as_str()?.into(), unsure: Vec::new() }]);
     };
     Some(segments.iter().filter(|segment| {
         // Models make things up when there is nothing to hear.
@@ -176,5 +203,6 @@ fn pieces(json: &Value) -> Option<Vec<Piece>> {
     }).filter_map(|segment| Some(Piece {
         span: segment["start"].as_f64().zip(segment["end"].as_f64()),
         text: segment["text"].as_str()?.into(),
+        unsure: doubts(segment),
     })).collect())
 }

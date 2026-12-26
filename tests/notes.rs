@@ -109,7 +109,7 @@ fn pages_give_names_and_material() {
     assert!(with_pages("[[Nobody]]", Some(&root), "Curse: Strahd").unwrap_err().contains("“Nobody”"));
     assert_eq!(with_pages("[[Nobody]]", None, "").unwrap(), "[[Nobody]]");
 
-    let line = |speaker: &str, text: &str| Line { npc: String::new(), start: 0.0, end: 1.0, speaker: speaker.into(), track: String::new(), text: text.into() };
+    let line = |speaker: &str, text: &str| Line { npc: String::new(), unsure: Vec::new(), start: 0.0, end: 1.0, speaker: speaker.into(), track: String::new(), text: text.into() };
     let lines = [line("Thorin", "Hello."), line("Thorin", "Who is there?"), line("Ana", "Me.")];
     let pages = names(&root, "Curse: Strahd");
     let material = Material { system: "", session: &first, lines: &lines, instructions: "Rhyme", setting: "Gothic", previous: "", pages: Some(&pages) };
@@ -189,7 +189,7 @@ fn questions_find_what_fits() {
     fs::write(folder.join("Villain.md"), "---\nprivate: true\n---\nBen's father").unwrap();
     pnp_recorder::summary::save(&second.folder, "The group promised to protect Ireena.").unwrap();
     // Long small talk, with one passage that matters.
-    let mut lines: Vec<_> = (0..4000).map(|i| Line { npc: String::new(), start: f64::from(i), end: f64::from(i) + 1.0, speaker: "Ana".into(),
+    let mut lines: Vec<_> = (0..4000).map(|i| Line { npc: String::new(), unsure: Vec::new(), start: f64::from(i), end: f64::from(i) + 1.0, speaker: "Ana".into(),
         track: String::new(), text: "Und dann würfeln wir noch einmal zusammen".into() }).collect();
     lines[2000].text = "Wir haben dem Müller versprochen, die Mühle zu reparieren".into();
     fs::write(first.folder.join("transcript.json"), serde_json::to_vec(&Transcript { npcs: false, lines, ..Default::default() }).unwrap()).unwrap();
@@ -381,7 +381,7 @@ fn searches_find_more_than_the_same_words() {
     let question = |text: &str| Question { library: root.join("../library"), notes: None, player: false, campaign: "Curse: Strahd".into(),
         about: String::new(), before: Vec::new(), text: text.into() };
     assert!(search_prompt(&question("Wer hat uns verraten?")).is_none(), "there is nothing to choose from");
-    let mut lines: Vec<_> = (0..4000).map(|i| Line { npc: String::new(), start: f64::from(i), end: f64::from(i) + 1.0, speaker: "Ana".into(),
+    let mut lines: Vec<_> = (0..4000).map(|i| Line { npc: String::new(), unsure: Vec::new(), start: f64::from(i), end: f64::from(i) + 1.0, speaker: "Ana".into(),
         track: String::new(), text: "Und dann würfeln wir noch einmal zusammen".into() }).collect();
     lines[1000].text = "An der alten Wassermühle liegt ein Toter".into();
     lines[2000].text = "Es gibt drei Schlösser im Tal".into();
@@ -424,4 +424,56 @@ fn pages_are_looked_up() {
     assert!(names(" ").is_empty() && names("nobody").is_empty() && load(&root, "Other").is_empty());
     let ismark = entries.iter().find(|entry| entry.name == "Ismark").unwrap();
     assert!(ismark.private && ismark.text.starts_with("Brother of Ireena"), "{}", ismark.text);
+}
+
+#[test]
+fn the_story_is_continued() {
+    use pnp_recorder::recap::{Kind, story, summarized, told};
+    use pnp_recorder::summary::save;
+    let (_, first, second) = setup("story");
+    let library = first.folder.parent().unwrap();
+    let sessions = || summarized(library, "Curse: Strahd", None);
+    assert!(sessions().is_empty());
+    save(&first.folder, "They fled.\n- A TRAP #private").unwrap();
+    assert_eq!((sessions().len(), told(&sessions())), (1, None));
+    let asked = story("Curse", "A land", &sessions(), "short").user;
+    assert!(asked.contains("A land") && asked.contains("They fled.") && !asked.contains("TRAP") && !asked.contains("<story_so_far>") && asked.contains("short"));
+    Kind::Story.save(&first.folder, "Long ago").unwrap();
+    save(&second.folder, "They hid.").unwrap();
+    assert_eq!(told(&sessions()), Some(1));
+    let asked = story("Curse", "", &sessions(), "").user; // only what is new
+    assert!(asked.contains("<story_so_far>\nLong ago") && asked.contains("They hid.") && !asked.contains("They fled."), "{asked}");
+    Kind::Story.save(&second.folder, "Since then").unwrap();
+    assert_eq!(told(&sessions()), Some(0));
+    let asked = story("Curse", "", &sessions(), "").user; // all of it, anew
+    assert!(asked.contains("They fled.") && asked.contains("They hid.") && !asked.contains("Since then"), "{asked}");
+    assert!(summarized(library, "Curse: Strahd", Some(&second.folder)).len() == 1 && summarized(library, "Other", None).is_empty());
+}
+
+#[test]
+fn npcs_have_an_overview() {
+    use pnp_recorder::npcs::write_overview;
+    use pnp_recorder::transcript::Transcript;
+    let (root, first, second) = setup("npcs");
+    let (library, campaign) = (first.folder.parent().unwrap(), "Curse: Strahd");
+    let page = root.join("Curse Strahd/NPCs.md");
+    write_overview(&root, library, campaign).unwrap();
+    assert!(!page.exists(), "nobody was found yet");
+    write_session(&root, &first, "", Mode::Update).unwrap();
+    let line = |speaker: &str, npc: &str| Line { start: 0.0, end: 1.0, speaker: speaker.into(), track: String::new(), text: "x".into(), npc: npc.into(), unsure: Vec::new() };
+    let save = |session: &Session, lines| Transcript { lines, ..Default::default() }.save(&session.folder).unwrap();
+    save(&first, vec![line("GM as Ilse", "Ilse"), line("GM", ""), line("GM as Ilse", "Ilse"), line("GM as Bat", "Bat"), line("Thorin", "Nobody")]);
+    save(&second, vec![line("GM as ilse", "ilse")]);
+    write_overview(&root, library, campaign).unwrap();
+    let text = fs::read_to_string(&page).unwrap();
+    assert!(text.contains(&format!("- [[Bat]]: 1 line in [[Curse Strahd 9 - {}]]\n", &first.created[..10])), "{text}");
+    assert!(text.contains("- [[Ilse]]: 2 lines in [[Curse Strahd 9") && text.contains(&format!("]], 1 line in {}\n", second.title)) && !text.contains("Nobody"), "{text}");
+    // It's no page for models, and no session.
+    assert!(names(&root, campaign).is_empty());
+    write_session(&root, &second, "", Mode::Update).unwrap();
+    assert!(!fs::read_to_string(root.join("Curse Strahd/Curse Strahd.md")).unwrap().contains("NPCs"));
+    // What people change is theirs.
+    fs::write(&page, text.replace("2 lines", "Two lines")).unwrap();
+    write_overview(&root, library, campaign).unwrap();
+    assert!(fs::read_to_string(&page).unwrap().contains("Two lines"));
 }

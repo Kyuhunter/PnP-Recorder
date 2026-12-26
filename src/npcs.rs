@@ -1,9 +1,12 @@
 //! Notes in a transcript whom the game master speaks as. Only a language model can tell from the words.
 
+use std::collections::BTreeMap;
+use std::io;
 use std::path::Path;
 
 use serde::Deserialize;
 
+use crate::notebook;
 use crate::session::Session;
 use crate::summary::Prompt;
 use crate::transcript::{Line, Transcript};
@@ -71,6 +74,45 @@ pub fn note(folder: &Path, prompt: &Prompt, ask: &dyn Fn(&Prompt) -> Result<Stri
     transcript.npcs = true;
     transcript.save(folder).and_then(|()| Transcript::load_for(&session)).map_err(|e| format!("Can't save the transcript: {e}"))?;
     Ok(())
+}
+
+/// The page with all NPCs in the campaign's notes.
+pub const PAGE: &str = "NPCs";
+const ID: &str = "npcs";
+
+/// Whom the game master spoke as in a campaign, and in which sessions.
+pub fn overview(root: &Path, library: &Path, campaign: &str) -> String {
+    let mut sessions = Session::list(library);
+    sessions.retain(|session| session.campaign.as_ref().is_some_and(|c| c.name == campaign));
+    let mut npcs: BTreeMap<String, (String, Vec<String>)> = BTreeMap::new();
+    for session in sessions.iter().rev() { // oldest first
+        let mut spoken: BTreeMap<String, (String, usize)> = BTreeMap::new();
+        for line in Transcript::load(&session.folder).unwrap_or_default().lines.into_iter().filter(|l| by_gm(l) && !l.npc.is_empty()) {
+            spoken.entry(line.npc.to_lowercase()).or_insert((line.npc, 0)).1 += 1;
+        }
+        if spoken.is_empty() {
+            continue;
+        }
+        let title = notebook::find(root, session).map_or_else(|| session.title.clone(), |path| format!("[[{}]]", notebook::stem(&path)));
+        for (key, (name, count)) in spoken {
+            let lines = if count == 1 { "1 line".into() } else { format!("{count} lines") };
+            npcs.entry(key).or_insert((name, Vec::new())).1.push(format!("{lines} in {title}"));
+        }
+    }
+    npcs.into_values().map(|(name, places)| {
+        let name = if name.contains(['|', '#', '^']) { name } else { format!("[[{name}]]") };
+        format!("- {name}: {}\n", places.join(", "))
+    }).collect()
+}
+
+/// Bring the campaign's page up to date. There is none before anyone was found.
+pub fn write_overview(root: &Path, library: &Path, campaign: &str) -> io::Result<()> {
+    let list = overview(root, library, campaign);
+    if list.is_empty() && notebook::own_page(root, campaign, ID).is_none() {
+        return Ok(());
+    }
+    let text = format!("Whom the game master has spoken as, found in the transcripts.\n\n{}", if list.is_empty() { "Nobody so far." } else { &list });
+    notebook::write_own(root, campaign, ID, PAGE, &text).map(|_| ())
 }
 
 /// A name on one line. "GM" is nobody else.

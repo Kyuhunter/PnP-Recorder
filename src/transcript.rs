@@ -27,7 +27,13 @@ pub struct Line {
     /// Whom the game master speaks as.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub npc: String,
+    /// Words that the model wasn't sure about, and how sure it was, from 0 to 1.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unsure: Vec<(String, f32)>,
 }
+
+/// How many passages of a session people are asked to check at most.
+const CHECKS: usize = 40;
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct Transcript {
@@ -74,8 +80,24 @@ impl Transcript {
             let (text, count) = replace_word(&line.text, from, to);
             line.text = text;
             line.npc = replace_word(&line.npc, from, to).0;
+            line.unsure.retain(|(word, _)| count == 0 || word != from);
             count
         }).sum()
+    }
+
+    /// The lines that need a check, those with the greatest doubts first.
+    pub fn doubtful(&self) -> Vec<usize> {
+        let least = |i: &usize| self.lines[*i].unsure.iter().map(|(_, sure)| *sure).fold(1.0, f32::min);
+        let mut lines: Vec<_> = (0..self.lines.len()).filter(|i| !self.lines[*i].unsure.is_empty()).collect();
+        lines.sort_by(|a, b| least(a).total_cmp(&least(b)));
+        lines
+    }
+
+    /// Forget all but the greatest doubts. Nobody would check hundreds of lines.
+    pub fn limit_doubts(&mut self) {
+        for i in self.doubtful().into_iter().skip(CHECKS) {
+            self.lines[i].unsure.clear();
+        }
     }
 
     /// Save for the app, and as text for people.

@@ -24,6 +24,8 @@ if sys.argv[1:] == ["chat"]:
             report("posted", session=order["session"], error="")
             report("summary", id="s1", channel=2**60 + 5, number=77)
             report("summary", id="s2", channel=2**60 + 3, number=None)
+            report("note", id="n1", user=8, name="Benny", channel=2**60 + 5, text="We owe\n%%Ireena")
+            report("note", id="n2", user=8, name="Benny", channel=2**60 + 3, text="Lost")
             report("privacy", id="p1", channel=2**60 + 5)
             report("question", id="q1", user=77, channel=2**60 + 5, text="Who is  Strahd?")
             report("recap", id="r1", user=78, name="Ben", channel=2**60 + 5, character="")

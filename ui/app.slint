@@ -10,6 +10,8 @@ import { ImportDialog, ImportItem } from "import.slint";
 import { AskPage, MessageItem } from "ask.slint";
 import { CorrectDialog, MoveDialog } from "correct.slint";
 import { RecapDialog } from "recap.slint";
+import { NameItem, NamesDialog } from "names.slint";
+export { NameItem }
 import { SummaryDialog } from "summary.slint";
 import { LineItem, TranscribeDialog, TranscriptView } from "transcribe.slint";
 export { LineItem }
@@ -198,6 +200,22 @@ export component AppWindow inherits Window {
     callback open-recap(bool); // whether to prepare the next session instead
     callback save-preparation;
     callback write-recap;
+    in property <bool> recap-story;
+    in property <bool> recap-update;
+    callback open-story;
+    in-out property <bool> names-asking;
+    in-out property <[NameItem]> names;
+    in-out property <bool> names-forget;
+    callback name-toggled(int, bool);
+    callback names-closed(bool);
+    in property <string> transcript-check;
+    callback open-check;
+    in-out property <string> correct-position;
+    in property <string> correct-unsure;
+    callback play-passage;
+    callback skip-passage;
+    in property <[string]> offers; // notes from players
+    callback offer-decided(int, bool);
     callback cancel-recap;
     callback close-recap;
     callback open-threads;
@@ -597,6 +615,7 @@ export component AppWindow inherits Window {
                         enabled: !root.recording;
                         text <=> root.new-title;
                     }
+                    if root.campaign > 0: Button { text: "Story so far…"; clicked => { root.open-story(); } }
                     if root.campaign > 0: Button { text: "Prepare…"; clicked => { root.open-recap(true); } }
                     if root.campaign > 0: Button { text: "Previously on…"; clicked => { root.open-recap(false); } }
                 }
@@ -1225,7 +1244,7 @@ export component AppWindow inherits Window {
                             preferred-width: 0px;
                             spacing: 6px;
                             HorizontalLayout {
-                                Tab { text: "Notes"; gap: 10px; current: root.panel == 0; clicked => { root.panel = 0; } }
+                                Tab { text: root.offers.length > 0 ? "Notes (" + root.offers.length + ")" : "Notes"; gap: 10px; current: root.panel == 0; clicked => { root.panel = 0; } }
                                 Tab { text: "Transcript"; gap: 10px; current: root.panel == 1; clicked => { root.panel = 1; } }
                                 Tab { text: "Summary"; gap: 10px; current: root.panel == 2; clicked => { root.panel = 2; } }
                                 Tab { text: "Stats"; gap: 10px; current: root.panel == 3; clicked => { root.panel = 3; root.open-statistics(); } }
@@ -1245,6 +1264,33 @@ export component AppWindow inherits Window {
                                     text: "Summarise…";
                                     enabled: root.transcript.length > 0;
                                     clicked => { root.open-summary(); }
+                                }
+                            }
+                            if root.panel == 0 && root.offers.length > 0: ScrollView {
+                                height: min(root.offers.length * 36px, 108px);
+                                VerticalLayout {
+                                    alignment: start;
+                                    spacing: 4px;
+                                    padding-right: 14px;
+                                    for offer[i] in root.offers: HorizontalLayout {
+                                        spacing: 6px;
+                                        Text {
+                                            horizontal-stretch: 1;
+                                            min-width: 0px;
+                                            text: offer;
+                                            color: Palette.foreground;
+                                            wrap: word-wrap;
+                                            vertical-alignment: center;
+                                        }
+                                        VerticalLayout {
+                                            alignment: center;
+                                            HorizontalLayout {
+                                                spacing: 6px;
+                                                Button { text: "Add"; clicked => { root.offer-decided(i, true); } }
+                                                Button { text: "Drop"; clicked => { root.offer-decided(i, false); } }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                             if root.panel == 0: TextEdit {
@@ -1301,6 +1347,8 @@ export component AppWindow inherits Window {
                                 cancel => { root.cancel-transcribe(); }
                                 jump(i) => { root.jump-line(i); keys.focus(); }
                                 correct(i) => { root.open-correct(i); }
+                                check: root.transcript-check;
+                                open-check => { root.open-check(); }
                             }
                         }
                     }
@@ -1342,6 +1390,8 @@ export component AppWindow inherits Window {
     if root.recap-asking: RecapDialog {
         about: root.recap-about;
         preparing: root.recap-preparing;
+        story: root.recap-story;
+        update: root.recap-update;
         has-notes: root.notes-folder != "";
         save-page => { root.save-preparation(); }
         how: root.recap-how;
@@ -1364,7 +1414,18 @@ export component AppWindow inherits Window {
         edited => { root.move-edited(); }
         done(confirmed) => { root.move-closed(confirmed); keys.focus(); }
     }
+    if root.names-asking: NamesDialog {
+        names: root.names;
+        forget <=> root.names-forget;
+        toggled(i, on) => { root.name-toggled(i, on); }
+        done(confirmed) => { root.names-closed(confirmed); keys.focus(); }
+    }
     if root.correct-asking: CorrectDialog {
+        position: root.correct-position;
+        unsure: root.correct-unsure;
+        playable: !root.audio-gone;
+        play => { root.play-passage(); }
+        skip => { root.skip-passage(); }
         line: root.correct-line;
         text <=> root.correct-text;
         gm: root.correct-gm;

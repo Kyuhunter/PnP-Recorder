@@ -2,6 +2,8 @@
 
 use std::path::Path;
 
+use serde::{Deserialize, Serialize};
+
 use pnp_recorder::flac::{BLOCK, BLOCKS_PER_SEC, CHANNELS, RATE, Reader};
 pub use pnp_recorder::turns::{MAX_BLOCKS, Turn, find_turns, seconds};
 
@@ -105,12 +107,21 @@ pub fn wav(path: &Path, request: &[Turn]) -> Result<Vec<u8>, String> {
 pub struct Piece {
     pub span: Option<(f64, f64)>,
     pub text: String,
+    /// Words that the model wasn't sure about, and how sure it was.
+    pub unsure: Vec<(String, f32)>,
 }
 
-/// Work out which turn each piece belongs to. Returns the text of every turn.
-pub fn assign(request: &[Turn], pieces: &[Piece]) -> Vec<String> {
+/// What was said in a turn.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Said {
+    pub text: String,
+    pub unsure: Vec<(String, f32)>,
+}
+
+/// Work out which turn each piece belongs to. Returns what was said in every turn.
+pub fn assign(request: &[Turn], pieces: &[Piece]) -> Vec<Said> {
     let offsets = offsets(request);
-    let mut texts = vec![String::new(); request.len()];
+    let mut texts = vec![Said::default(); request.len()];
     for piece in pieces {
         let overlap = |i: usize| piece.span.map_or(0.0, |(start, end)| {
             let (from, to) = (offsets[i], offsets[i] + seconds(request[i].blocks()));
@@ -118,10 +129,11 @@ pub fn assign(request: &[Turn], pieces: &[Piece]) -> Vec<String> {
         });
         let best = (0..request.len()).rev().max_by(|a, b| overlap(*a).total_cmp(&overlap(*b))).unwrap();
         let text = piece.text.trim();
-        if !texts[best].is_empty() && !text.is_empty() {
-            texts[best].push(' ');
+        if !texts[best].text.is_empty() && !text.is_empty() {
+            texts[best].text.push(' ');
         }
-        texts[best].push_str(text);
+        texts[best].text.push_str(text);
+        texts[best].unsure.extend_from_slice(&piece.unsure);
     }
     texts
 }

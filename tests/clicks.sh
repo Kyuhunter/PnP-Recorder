@@ -85,6 +85,10 @@ pages = sys.argv[1] + "/../notes/Curse of Strahd/"
 strahd, ireena = open(pages + "Strahd.md").read(), open(pages + "Characters/Ireena.md").read()
 assert strahd.startswith("Counts are vampires\n\n## [[Curse of Strahd 7 - ") and strahd.endswith("]]\n\nInvited the group\n"), strahd
 assert "type: character" in ireena and "Is in great danger" in ireena and files(pages + "**/Bat*") == [], ireena
+assert "It began with [[Strahd]]." in open(pages + "The story so far.md").read()
+assert "- [[Rahadin]]: 1 line in [[Curse of Strahd 7" in open(pages + "NPCs.md").read(), open(pages + "NPCs.md").read()
+campaign = open(pages + "Curse of Strahd.md").read()
+assert "NPCs" not in campaign and "story" not in campaign, campaign
 for track in sessions[0]["tracks"][:1]: # the pause is in none of it
     import os
     peaks = os.path.getsize(first + "/" + track["file"].rsplit(".", 1)[0] + ".peaks") / 2 / 20
@@ -101,6 +105,8 @@ assert len(posts) == 1 and posts[0]["channel"] == 2**60 + 5 and posts[0]["text"]
 assert posts[0]["text"].startswith("## Curse of Strahd #77 - "), posts
 answers = {o["id"]: o["text"] for o in chat if o["order"] == "answer"}
 status = answers.pop("p1")
+assert answers.pop("n1").startswith("Thanks! Your note for “Curse of Strahd #8 - ") and answers.pop("n2") == "No campaign uses this channel.", chat
+assert [(o["user"], o["from"], o["text"]) for o in sessions[1]["offers"]] == [(8, "Benny", "We owe Ireena")], sessions[1]
 assert "Privacy level: Worldwide" in status and "Recording:** **running**" in status, status
 assert "Groq, possibly outside the EU. It gets everyone's voices" in status and "by:** Claude, possibly outside the EU" in status, status
 assert "encrypted on Dana's computer" in status and "latest session of a campaign" in status, status

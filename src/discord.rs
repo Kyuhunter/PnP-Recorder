@@ -37,6 +37,8 @@ pub enum Report {
     Recap { id: String, user: u64, name: String, channel: u64, character: String },
     /// Someone used /summary, maybe for a certain session.
     Summary { id: String, channel: u64, number: Option<u32> },
+    /// Someone used /note. `name` is what Discord calls them.
+    Note { id: String, user: u64, name: String, channel: u64, text: String },
     /// Someone used /privacy.
     Privacy { id: String, channel: u64 },
     /// What became of a post. No error means that it's there.
