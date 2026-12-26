@@ -75,9 +75,7 @@ fn transcribe() -> Result<(), String> {
                 &|sent, received| log_costs(what, Usage { sent, received, seconds: 0.0 }));
             if let Some(question) = &request.question {
                 report(&Report::Progress { text: "Searching".into(), done: -1.0 });
-                let (prompt, found) = ask::prompt(question)?;
-                report(&Report::Progress { text: "Waiting for an answer".into(), done: -1.0 });
-                let text = ask::clean(&ask_model("questions", &prompt)?);
+                let (text, found) = ask::answer(question, &|prompt| ask_model("questions", prompt))?;
                 report(&Report::Answer { text, found });
                 return Ok(());
             }

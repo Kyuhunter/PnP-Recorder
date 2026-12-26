@@ -196,7 +196,7 @@ fn questions_find_what_fits() {
 
     let mut question = Question { library: root.join("../library"), notes: Some(root.clone()), player: false, campaign: "Curse: Strahd".into(),
         about: "Gothic".into(), before: Vec::new(), text: "Was war mit der Mühlen-Sache?".into() };
-    let (asked, found) = prompt(&question).unwrap();
+    let (asked, found) = prompt(&question, "").unwrap();
     assert!(asked.user.contains("die Mühle zu reparieren") && asked.user.contains(", 0:33:"), "{}", asked.user);
     for part in ["Gothic", "<page name=\"Ireena\">\nA noble", "promised to protect", "Bring dice", "<question>\nWas war mit"] {
         assert!(asked.user.contains(part), "{part} in {}", asked.user);
@@ -211,7 +211,7 @@ fn questions_find_what_fits() {
     // A follow-up question is understood from the one before.
     question.before.push(Exchange { question: "Wer ist der Müller?".into(), answer: "Jemand mit einer Mühle.".into() });
     question.text = "Hat er noch etwas gesagt?".into();
-    let asked = prompt(&question).unwrap().0;
+    let asked = prompt(&question, "").unwrap().0;
     assert!(asked.user.contains("die Mühle zu reparieren") && asked.user.contains("Answer: Jemand mit"), "{}", asked.user);
     assert_eq!(clean(" **[[Ireena]]** fled. "), "Ireena fled.");
 }
@@ -357,4 +357,38 @@ fn a_structure_is_created_around_what_is_there() {
     assert!(folder.join("Characters/Ireena.md").exists() && folder.join("Bell.md").exists());
     assert_eq!(fs::read_to_string(folder.join("Places/Curse Strahd.md")).unwrap(), "Mine");
     assert!(create_structure(&root.join("gone"), campaign).is_err());
+}
+
+#[test]
+fn searches_find_more_than_the_same_words() {
+    use pnp_recorder::ask::{Question, answer, prompt, search_prompt};
+    use pnp_recorder::transcript::{Line, Transcript};
+    let (root, first, second) = setup("search");
+    first.save().unwrap();
+    let question = |text: &str| Question { library: root.join("../library"), notes: None, player: false, campaign: "Curse: Strahd".into(),
+        about: String::new(), before: Vec::new(), text: text.into() };
+    assert!(search_prompt(&question("Wer hat uns verraten?")).is_none(), "there is nothing to choose from");
+    let mut lines: Vec<_> = (0..4000).map(|i| Line { start: f64::from(i), end: f64::from(i) + 1.0, speaker: "Ana".into(),
+        track: String::new(), text: "Und dann würfeln wir noch einmal zusammen".into() }).collect();
+    lines[1000].text = "An der alten Wassermühle liegt ein Toter".into();
+    lines[2000].text = "Es gibt drei Schlösser im Tal".into();
+    lines[3000].text = "Für etwas Gold verkaufte Ismark die Gruppe".into();
+    fs::write(second.folder.join("transcript.json"), serde_json::to_vec(&Transcript { lines, ..Default::default() }).unwrap()).unwrap();
+    let finds = |text: &str, suggested: &str, wanted: &str| prompt(&question(text), suggested).unwrap().0.user.contains(wanted);
+    assert!(finds("Was ist bei der Mühle?", "", "Wassermühle"), "a part of a word");
+    assert!(finds("Wo steht das Schloss?", "", "drei Schlösser"), "another form");
+    assert!(!finds("Wer hat uns verraten?", "", "verkaufte Ismark"));
+    assert!(finds("Wer hat uns verraten?", "hintergangen, verkaufen, Verräter", "verkaufte Ismark"), "another word");
+
+    // The model is asked twice. Without suggestions, it goes on with what there is.
+    let asked = std::cell::RefCell::new(Vec::new());
+    let ask = |suggest: Result<&str, &str>| answer(&question("Wer hat uns verraten?"), &|prompt| {
+        asked.borrow_mut().push(prompt.user.clone());
+        if prompt.system.contains("separated by commas") { suggest.map(Into::into).map_err(Into::into) } else { Ok("**Er**".into()) }
+    }).unwrap().0;
+    assert_eq!(ask(Ok("verkauft")), "Er");
+    assert_eq!(asked.borrow().len(), 2);
+    assert!(asked.borrow()[0].contains("Wer hat uns") && !asked.borrow()[0].contains("Wassermühle") && asked.borrow()[1].contains("verkaufte Ismark"));
+    assert_eq!(ask(Err("busy")), "Er");
+    assert_eq!(answer(&question("Wer?"), &|_| Err("No credit".into())), Err("No credit".into()));
 }

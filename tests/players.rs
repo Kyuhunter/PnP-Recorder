@@ -66,7 +66,7 @@ fn players_only_learn_what_is_approved_or_shared() {
 
     let mut question = Question { library: library.clone(), notes: Some(root.clone()), campaign: "Curse".into(),
         about: "The vampire WINS. [[Plan]]".into(), player: true, before: Vec::new(), text: "What about the vampire?".into() };
-    let user = ask::prompt(&question).unwrap().0.user;
+    let user = ask::prompt(&question, "").unwrap().0.user;
     for known in ["INVITED", "POLITE", "OLD"] {
         assert!(user.contains(known), "{known}: {user}");
     }
@@ -74,8 +74,13 @@ fn players_only_learn_what_is_approved_or_shared() {
     for hidden in ["UNAPPROVED", "UNSEEN", "PLANS", "TWIN", "WHISPERED", "WINS"].iter().chain(&private) {
         assert!(!user.contains(hidden), "{hidden}: {user}");
     }
+    assert!(ask::search_prompt(&question).is_none()); // so transcripts don't count for players
+    fs::write(root.join("Curse/Long.md"), format!("---\nshared: true\n---\n{}", "The sun is bright. ".repeat(2000))).unwrap();
+    let user = ask::search_prompt(&question).unwrap().user;
+    assert!(user.contains("Strahd") && user.contains("Long") && !["Plan", "Both", "Twin"].iter().any(|page| user.contains(page)), "{user}");
+    fs::remove_file(root.join("Curse/Long.md")).unwrap();
     question.player = false;
-    let user = ask::prompt(&question).unwrap().0.user;
+    let user = ask::prompt(&question, "").unwrap().0.user;
     assert!(["UNAPPROVED", "UNSEEN", "PLANS", "WHISPERED", "WINS"].iter().all(|known| user.contains(known)), "{user}");
     assert!(!private.iter().any(|hidden| user.contains(hidden)), "{user}");
 
@@ -99,10 +104,10 @@ fn players_only_learn_what_is_approved_or_shared() {
     question.player = true;
     first.notes += "\n- the vampire LATER #private";
     first.save().unwrap();
-    assert!(ask::prompt(&question).unwrap().0.user.contains("POLITE"));
+    assert!(ask::prompt(&question, "").unwrap().0.user.contains("POLITE"));
     first.notes += "\n- the vampire AFTERWARDS";
     first.save().unwrap();
-    let user = ask::prompt(&question).unwrap().0.user;
+    let user = ask::prompt(&question, "").unwrap().0.user;
     assert!(user.contains("INVITED") && !user.contains("POLITE") && !user.contains("AFTERWARDS"), "{user}");
     assert_eq!(players::summary(&library, "Curse", None), shown);
 

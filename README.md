@@ -252,6 +252,11 @@ pages, summaries, notes and transcripts on your computer, and sends the parts th
 chosen for summaries, together with what you entered about the campaign. Below each answer, you see how
 much it looked at. Private pages and text between `%%` are left out here too.
 
+The search compares words, and finds them in compounds and other forms too: "Mühle" also finds "Wassermühle". Once
+there is more material than fits into one question, the service is first asked for related words to search for, so
+"betrayed" can also find "sold us out". It gets the question, the one before it with its answer, and the names of
+your pages for that. This is a second, small request per question, also for `/ask`.
+
 Answers can be wrong or incomplete, so check what matters. Conversations are not saved.
 
 ## Corrections
