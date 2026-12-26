@@ -89,6 +89,9 @@ pub struct Session {
     pub campaign: Option<Campaign>,
     #[serde(default)]
     pub created: String,
+    /// What the person who recorded it calls themselves in the settings.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub recorder: String,
     /// Whether automatic deletion must leave this session alone.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub keep_audio: bool,
@@ -134,7 +137,7 @@ impl Session {
             Some(campaign) => campaign.default_title(),
             None => local_time("Session %d %b %Y"),
         };
-        let session = Self { folder, title, campaign, created: days_ago(0), approved: String::new(), approved_notes: String::new(), posted: String::new(), to_post: false,
+        let session = Self { folder, title, campaign, created: days_ago(0), recorder: String::new(), approved: String::new(), approved_notes: String::new(), posted: String::new(), to_post: false,
             keep_audio: false, noted: false, duration: None, notes: String::new(), tracks: Vec::new(), markers: Vec::new() };
         session.save()?;
         Ok(session)
@@ -197,12 +200,12 @@ impl Session {
     /// microphone, because it records them too.
     pub fn speaker<'a>(&'a self, track: &'a Track) -> &'a str {
         let own = |t: &&Track| t.name.ends_with(OWN);
-        let track = if track.mic && track.renamed.is_none() && self.tracks.iter().filter(|t| t.mic).count() == 1 {
-            self.tracks.iter().find(own).unwrap_or(track)
-        } else {
-            track
-        };
-        track.renamed.as_deref().unwrap_or(track.name.strip_suffix(OWN).unwrap_or(&track.name))
+        // With several microphones, nobody knows which one is whose.
+        let mic = track.mic && track.renamed.is_none() && self.tracks.iter().filter(|t| t.mic).count() == 1;
+        let person = mic || own(&track);
+        let track = if mic { self.tracks.iter().find(own).unwrap_or(track) } else { track };
+        track.renamed.as_deref().or((person && !self.recorder.is_empty()).then_some(&self.recorder))
+            .unwrap_or(track.name.strip_suffix(OWN).unwrap_or(&track.name))
     }
 
     /// Everyone whose name is known. Tracks can also be named after devices or apps.

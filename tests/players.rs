@@ -174,16 +174,16 @@ fn players_can_check_where_everything_goes() {
 
     let text = players::privacy(&read(&format!(r#"{{{mistral}}}"#)), None);
     assert!(text.contains("Privacy level: Worldwide") && text.contains("**Recording:** not running"), "{text}");
-    assert!(text.contains("**Transcripts are made by:** the game master's computer\n"), "{text}");
+    assert!(text.contains("**Transcripts are made by:** the computer that records\n"), "{text}");
     assert!(text.contains("answers are made by:** Mistral, in the EU. Gets text, but no audio"), "{text}");
-    assert!(text.contains("not encrypted") && text.contains("kept until the game master deletes it"), "{text}");
+    assert!(text.contains("not encrypted") && text.contains("kept until someone deletes it"), "{text}");
 
     // A service that isn't allowed gets nothing.
-    let text = players::privacy(&read(&format!(r#"{{"privacy": "germany", {mistral}, "encryption": {{"on": true, "key": "SECRET", "store": "system"}},
+    let text = players::privacy(&read(&format!(r#"{{"privacy": "germany", "recorder": "Dana", {mistral}, "encryption": {{"on": true, "key": "SECRET", "store": "system"}},
         "cleanup": {{"mode": "sessions", "days": 30, "sessions": 3, "wait": true}}}}"#)), Some(false));
     assert!(text.contains("may only run in Germany") && text.contains("**running**") && !text.contains("Mistral"), "{text}");
     assert!(text.contains("answers are made by:** nobody at the moment"), "{text}");
-    assert!(text.contains(" encrypted on") && !text.contains("not encrypted") && !text.contains("SECRET"), "{text}");
+    assert!(text.contains(" encrypted on Dana's computer") && !text.contains("game master") && !text.contains("not encrypted") && !text.contains("SECRET"), "{text}");
     assert!(text.contains("latest 3 sessions") && text.contains("not before there is a transcript"), "{text}");
 
     // Own addresses are not told, and voices are mentioned when they leave.

@@ -300,6 +300,9 @@ fn main() {
                 click(1053.0, 20.0); // the gear on the far right
                 assert_eq!(ui.get_tab(), 2);
                 shot("settings");
+                click(450.0, 278.0); // the name of whoever records
+                "Dana".chars().for_each(|c| press(c.into()));
+                assert_eq!(ui.get_recorder(), "Dana");
                 ui.set_online_model("".into());
                 ui.invoke_settings_changed();
                 click(495.0, 106.0); // the privacy slider, at Germany
@@ -314,7 +317,7 @@ fn main() {
                 click(115.0, 106.0); // worldwide
                 assert_eq!((ui.get_privacy(), ui.get_summary_problem().as_str(), ui.get_service_problem().as_str()), (0, "", ""));
                 assert_eq!((ui.get_service(), ui.get_summary_services().row_count()), (1, 8));
-                click(735.0, 346.0); // the button for automatic deletion
+                click(735.0, 430.0); // the button for automatic deletion
                 assert!(ui.get_cleanup_asking());
                 click(299.0, 341.0); // the last choice
                 assert_eq!(ui.get_cleanup_mode(), 2);
@@ -341,7 +344,7 @@ fn main() {
                 assert_eq!(ui.get_summary_models().row_count(), 0); // a model is entered there
                 ui.invoke_open_settings();
                 shot("models-top");
-                send(WindowEvent::PointerScrolled { position: slint::LogicalPosition::new(900.0, 400.0), delta_x: 0.0, delta_y: -913.0 });
+                send(WindowEvent::PointerScrolled { position: slint::LogicalPosition::new(900.0, 400.0), delta_x: 0.0, delta_y: -997.0 });
                 shot("models");
                 click(400.0, 455.0); // one of them
                 assert!(ui.get_online_model().starts_with("whisper-"), "{}", ui.get_online_model());

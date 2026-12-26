@@ -346,6 +346,7 @@ impl App {
         app.show_rule();
         app.show_encryption();
         app.show_notes_folder();
+        window.set_recorder(app.settings.recorder.as_str().into());
         app.show_services();
         app.show_prompt();
         let silence = app.settings.silence().map_or(0, |limit| limit.as_secs() as u32);
@@ -1115,6 +1116,7 @@ impl App {
         };
         let result = Recording::start(&self.library, title.trim(), self.next_session()).and_then(|mut recording| {
             recording.encrypted = encrypted;
+            recording.session.recorder = self.settings.recorder.clone();
             for capture in self.rows.iter().filter_map(|row| row.capture.as_ref()) {
                 if let Err(error) = recording.add(capture) {
                     let _ = recording.stop(self.rows.iter().filter_map(|row| row.capture.as_ref()));
@@ -1404,7 +1406,8 @@ impl App {
         self.track_model.set_vec(session.map_or(Vec::new(), |s| {
             s.tracks.iter().enumerate().map(|(i, track)| {
                 let (r, g, b) = COLORS[i % COLORS.len()];
-                TrackItem { name: track.shown_name().into(), default_name: track.name.as_str().into(), color: Color::from_rgb_u8(r, g, b),
+                let name = if track.mic && !s.recorder.is_empty() { s.speaker(track) } else { track.shown_name() };
+                TrackItem { name: name.into(), default_name: track.name.as_str().into(), color: Color::from_rgb_u8(r, g, b),
                     volume: track.volume, muted: track.muted }
             }).collect()
         }));
@@ -1499,6 +1502,14 @@ impl App {
             }
         }
         self.look_for_keys();
+    }
+
+    pub fn recorder_edited(&mut self, name: &str) {
+        self.settings.recorder = name.split_whitespace().collect::<Vec<_>>().join(" ");
+        if let Some(recording) = &mut self.recording {
+            recording.session.recorder = self.settings.recorder.clone();
+        }
+        self.save_settings();
     }
 
     pub fn settings_opened(&mut self) {
@@ -4043,6 +4054,7 @@ fn connect(window: &AppWindow, app: &Shared) {
     on!(on_keep_summary_texts, |app| app.keep_summary_texts());
     on!(on_summary_closed, |app, confirmed| app.summary_closed(confirmed));
     on!(on_settings_opened, |app| app.settings_opened());
+    on!(on_recorder_edited, |app, name| app.recorder_edited(&name));
     on!(on_privacy_moved, |app, level| app.set_privacy(level as usize));
     on!(on_settings_changed, |app| app.settings_changed());
     on!(on_save_service_key, |app| app.save_key(false));

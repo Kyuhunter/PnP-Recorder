@@ -164,6 +164,8 @@ export component SettingsPage inherits ScrollView {
     in property <string> notes-suggestion;
     in property <[string]> privacy-names;
     in-out property <int> privacy;
+    in-out property <string> recorder;
+    callback recorder-edited(string);
     in property <string> privacy-hint;
     callback privacy-moved(int);
     in property <string> service-problem;
@@ -235,6 +237,20 @@ export component SettingsPage inherits ScrollView {
                 }
 
                 Heading { text: "Recordings"; }
+                Setting {
+                    name: "Your name";
+                    LineEdit {
+                        horizontal-stretch: 1;
+                        height: 32px;
+                        text <=> root.recorder;
+                        placeholder-text: "Name of whoever records on this computer";
+                        edited(name) => { root.recorder-edited(name); }
+                    }
+                }
+                Hint {
+                    height: 36px;
+                    text: "Used for your microphone in new recordings, if you record only one. Players see it when they use /privacy in Discord. If this is empty, your Discord name is used, if the bot records you.";
+                }
                 Setting {
                     name: "Folder";
                     Value { text: root.folder; }

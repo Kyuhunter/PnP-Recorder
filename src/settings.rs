@@ -20,6 +20,9 @@ use crate::vault::Encryption;
 #[derive(Serialize, Deserialize, Default)]
 pub struct Settings {
     pub library: Option<PathBuf>,
+    /// The name of the person who records, if they entered one.
+    #[serde(default)]
+    pub recorder: String,
     /// Campaigns added by hand, which may not have any sessions yet.
     #[serde(default)]
     pub campaigns: Vec<String>,

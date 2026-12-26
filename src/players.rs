@@ -95,9 +95,9 @@ pub fn names_of(sessions: &[Session], campaign: &str, about: &summary::About, us
         names.push(name.trim().into());
     };
     let known = sessions.iter().filter(|s| s.campaign.as_ref().is_some_and(|c| c.name == campaign))
-        .find_map(|s| s.tracks.iter().find(|track| track.identity == identity));
-    if let Some(track) = known {
-        add(track.renamed.as_deref().unwrap_or(&track.name).trim_end_matches(OWN));
+        .find_map(|s| s.tracks.iter().find(|track| track.identity == identity).map(|track| (s, track)));
+    if let Some((session, track)) = known {
+        add(session.speaker(track));
         add(track.name.trim_end_matches(OWN));
     }
     add(name);
@@ -143,14 +143,14 @@ pub fn summary(library: &Path, campaign: &str, number: Option<u32>) -> String {
 
 /// Who works with an engine, as players should know it. Addresses that people entered themselves may be
 /// private, so they aren't told. None if it isn't set up or allowed, so that nothing is sent.
-fn who(engine: &Engine, level: Level) -> Option<String> {
-    let Engine::Online { url, model } = engine else { return Some("the game master's computer".into()) };
+fn who(engine: &Engine, level: Level, computer: &str) -> Option<String> {
+    let Engine::Online { url, model } = engine else { return Some(computer.into()) };
     if model.is_empty() || allowed_host(url).is_none() || !level.allows(url, model) {
         return None;
     }
     let name = transcript::SERVICES.iter().chain(&summary::SERVICES).find(|s| s.1 == url).map_or("another service", |s| s.0);
     Some(match place(url, model) {
-        Level::Local => "the game master's computer".into(),
+        Level::Local => computer.into(),
         Level::Germany => format!("{name}, in Germany"),
         Level::Eu => format!("{name}, in the EU"),
         Level::World => format!("{name}, possibly outside the EU"),
@@ -160,25 +160,28 @@ fn who(engine: &Engine, level: Level) -> Option<String> {
 /// The reply to /privacy: where everything goes with the current settings. `paused` is None if nothing is recorded.
 pub fn privacy(settings: &Settings, paused: Option<bool>) -> String {
     let level = settings.privacy;
+    // Whoever records isn't always the game master.
+    let recorder = settings.recorder.trim();
+    let computer = if recorder.is_empty() { "the computer that records".to_owned() } else { format!("{recorder}'s computer") };
     let recording = match paused {
         None => "not running",
         Some(true) => "paused, nothing is being recorded",
         Some(false) => "**running**",
     };
     let models = match level {
-        Level::World => "may run anywhere in the world",
-        Level::Eu => "may only run in the EU",
-        Level::Germany => "may only run in Germany",
-        Level::Local => "may only run on the game master's computer",
+        Level::World => "may run anywhere in the world".to_owned(),
+        Level::Eu => "may only run in the EU".to_owned(),
+        Level::Germany => "may only run in Germany".to_owned(),
+        Level::Local => format!("may only run on {computer}"),
     };
     let nobody = || "nobody at the moment, because no allowed service is set up".to_owned();
     let speech = settings.transcribe.engine();
     let hears = matches!(&speech, Engine::Online { url, model } if place(url, model) != Level::Local);
-    let transcripts = who(&speech, level).map_or_else(nobody, |who| if hears { format!("{who}. It gets everyone's voices") } else { who });
-    let texts = who(&settings.summary.engine(), level).map_or_else(nobody, |who| who + ". Gets text, but no audio");
+    let transcripts = who(&speech, level, &computer).map_or_else(nobody, |who| if hears { format!("{who}. It gets everyone's voices") } else { who });
+    let texts = who(&settings.summary.engine(), level, &computer).map_or_else(nobody, |who| who + ". Gets text, but no audio");
     let Rule { mode, days, sessions, wait } = settings.cleanup;
     let mut kept = match mode {
-        Mode::Never => "kept until the game master deletes it".to_owned(),
+        Mode::Never => if recorder.is_empty() { "kept until someone deletes it".to_owned() } else { format!("kept until {recorder} deletes it") },
         Mode::Days => format!("moved to the trash after {}", if days <= 1 { "a day".into() } else { format!("{days} days") }),
         Mode::Sessions => format!("only kept for the latest {} of a campaign, then moved to the trash",
             if sessions <= 1 { "session".into() } else { format!("{sessions} sessions") }),
@@ -186,7 +189,7 @@ pub fn privacy(settings: &Settings, paused: Option<bool>) -> String {
     if mode != Mode::Never {
         kept += if wait { ", but not before there is a transcript. Single sessions can be exempt" } else { ". Single sessions can be exempt" };
     }
-    let encrypted = if settings.encryption.on { "encrypted on the game master's computer" } else { "not encrypted on the game master's computer" };
+    let encrypted = format!("{} on {computer}", if settings.encryption.on { "encrypted" } else { "not encrypted" });
     format!("**Privacy level: {}**\nLanguage and speech models {models}.\n\n\
         - **Recording:** {recording}\n\
         - **Transcripts are made by:** {transcripts}\n\

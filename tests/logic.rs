@@ -130,6 +130,19 @@ fn given_names_are_kept_for_the_next_session() {
     next.rename_track(1, "");
     next.rename_track(0, "Me");
     assert_eq!(speakers(&next), ["Me", "Ana"]);
+
+    // The name from the settings comes before that of the device or Discord, but after given ones.
+    next.recorder = "Dana".into();
+    assert_eq!(speakers(&next), ["Me", "Dana"]);
+    next.rename_track(0, "");
+    assert_eq!(speakers(&next), ["Dana", "Dana"]);
+    assert_eq!(next.people(), ["Dana"]);
+    next.rename_track(1, "Mira");
+    assert_eq!(speakers(&next), ["Mira", "Mira"]);
+    next.tracks[1] = Track::new("Ben", "2.flac".into(), "discord:1".into());
+    assert_eq!(speakers(&next), ["Dana", "Ben"]); // others keep theirs
+    next.tracks.push(Track { mic: true, ..Track::new("Webcam", "3.flac".into(), "mic:y".into()) });
+    assert_eq!(speakers(&next), ["USB Mic", "Ben", "Webcam"]); // whose is whose?
     fs::remove_dir_all(library).unwrap();
 }
 

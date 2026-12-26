@@ -120,6 +120,13 @@ The bot also works without the recorder's window:
     pnp-bot --minutes 35      # choose a channel; Ctrl+C stops early
     pnp-bot --help
 
+## Your name
+
+Enter **Your name** in the settings, so that transcripts and summaries call you by it. It's used for your microphone
+in new recordings, if you record only one, and players see it in `/privacy`. Whoever records doesn't have to be the
+game master. If it's empty, your microphone gets your Discord name if the bot records you too, or else the name
+of the device. A name you give a track on the Review tab comes first.
+
 ## Privacy levels
 
 The slider at the top of the settings decides where speech and language models may run:
