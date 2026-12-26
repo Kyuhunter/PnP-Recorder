@@ -20,6 +20,7 @@ pub mod notebook;
 pub mod notes;
 pub mod player;
 pub mod players;
+pub mod privacy;
 pub mod recap;
 pub mod remote;
 pub mod service_key;

@@ -9,6 +9,7 @@ use std::thread;
 
 use serde::{Deserialize, Serialize};
 
+use crate::privacy::Level;
 use crate::pipewire::{Running, command};
 use crate::session::{Session, format_time};
 use crate::ask::Question;
@@ -116,10 +117,11 @@ pub const LOCAL_MODELS: [LocalModel; 3] = [
 ];
 
 /// Online services that are set up for you: name, address and model.
-pub const SERVICES: [(&str, &str, &str); 3] = [
+pub const SERVICES: [(&str, &str, &str); 4] = [
     ("OpenAI", "https://api.openai.com/v1", "gpt-transcribe"),
     ("Groq", "https://api.groq.com/openai/v1", "whisper-large-v3-turbo"),
     ("Mistral", "https://api.mistral.ai/v1", "voxtral-small-transcribe-3-1"),
+    ("IONOS", "https://openai.inference.de-txl.ionos.com/v1", "openai/whisper-large-v3"),
 ];
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -172,6 +174,8 @@ pub fn allowed_host(url: &str) -> Option<&str> {
 /// Sent to the program on its input, so that a key is never visible to others.
 #[derive(Serialize, Deserialize)]
 pub struct Request {
+    /// What the engine has to comply with. Has no default, so that it can't be forgotten.
+    pub privacy: Level,
     pub session: PathBuf,
     pub engine: Engine,
     pub language: String,

@@ -47,6 +47,6 @@ fn fits(model: &Value, speech: bool) -> bool {
         has(&["whisper", "transcribe", "voxtral"]) && !has(&["realtime"])
     } else {
         !has(&["whisper", "transcribe", "tts", "embed", "image", "dall-e", "sora", "moderation", "realtime", "audio",
-            "speech", "guard"])
+            "speech", "guard", "rerank", "flux", "ocr"])
     }
 }

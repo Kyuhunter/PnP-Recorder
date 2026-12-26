@@ -32,6 +32,7 @@ Written in Rust and light on memory: about 25 MB while recording two sources.
   than a number of sessions. Notes and transcripts stay, and the audio goes to the trash.
   Audio without a transcript is kept unless you choose otherwise. This is off until you turn it on, and you can protect single
   sessions, which then show a lock in the list.
+- Decide with one slider where models may run: worldwide, in the EU, in Germany or only on this computer.
 - Encrypt the audio, so that copies of the files are useless without your key. Off by default.
 
 **Review**
@@ -119,6 +120,29 @@ The bot also works without the recorder's window:
     pnp-bot --minutes 35      # choose a channel; Ctrl+C stops early
     pnp-bot --help
 
+## Privacy levels
+
+The slider at the top of the settings decides where speech and language models may run:
+
+| Level | Services set up for you |
+|---|---|
+| **Worldwide** (at first) | all of them, including Claude, OpenAI and Groq |
+| **EU only** | Mistral, STACKIT (texts only; runs in Germany and Austria), IONOS |
+| **Germany only** | IONOS |
+| **This computer only** | whisper.cpp for speech, [Ollama](https://ollama.com) for texts |
+
+A service that isn't allowed gets nothing: no transcripts, summaries, page updates or questions, not even in
+automatic steps or for players in Discord. The app never switches to another service by itself.
+
+- The levels follow what the services wrote in their documentation in December 2026; the app can't check it. Mistral
+  hosts data in the EU by default, but says that some features may transfer it elsewhere for a time.
+- The app doesn't know where addresses under **Other…** are, so these only work with **Worldwide**. Exceptions are
+  addresses on this computer, and `eu.api.openai.com` for projects that OpenAI has approved for processing in the EU.
+- Ollama can pass requests on to its own servers. The app recognises such models by names that end in `cloud`, but not
+  if you gave them another name.
+- **The slider isn't about Discord.** Calls, commands and what the bot posts always go through Discord's servers.
+- It applies to what you start from then on, not to what was sent before.
+
 ## Transcripts
 
 On the Review tab, open **Transcript** and click **Transcribe…**. Every track is transcribed on its own, so
@@ -136,7 +160,7 @@ one longer than the session took. The fast model uses about 350 MB of memory, th
 only while it works.
 
 **With an online service:** everyone's voices are sent to the service you choose, and it
-may charge you. Ask your players first. OpenAI, Groq and Mistral are set up for you. **Other…**
+may charge you. Ask your players first. OpenAI, Groq, Mistral and IONOS are set up for you. **Other…**
 takes any service with an OpenAI-compatible interface. You need an API key. Enter
 it in the settings; it is kept in your password store.
 
@@ -160,7 +184,7 @@ You decide what the language model is told:
 It also gets your notes and markers and, if you like, the summary of the session before. You
 can edit the result.
 
-Choose the service in the settings. Claude, OpenAI, Groq and Mistral are set up for you and need an API key. They receive the text, but no
+Choose the service in the settings. Claude, OpenAI, Groq, Mistral, IONOS and STACKIT are set up for you and need an API key. They receive the text, but no
 audio. Ask your players first. To keep everything on your computer, use
 [Ollama](https://ollama.com). A long session needs a model with a large context (try
 `OLLAMA_CONTEXT_LENGTH=65536`), which takes several GB of memory.

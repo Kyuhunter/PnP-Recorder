@@ -61,6 +61,7 @@ fn transcribe() -> Result<(), String> {
         }
         Engine::Online { url, model } => {
             let host = allowed_host(url).ok_or("The address must start with https://.")?;
+            request.privacy.check(url, model)?; // the app has checked it too
             if model.is_empty() {
                 return Err("Please enter a model.".into());
             }

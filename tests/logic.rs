@@ -3,6 +3,7 @@ use std::fs;
 use pnp_recorder::capture::to_half;
 use pnp_recorder::cleanup::{Mode, Rule, audio, describe, is_gone};
 use pnp_recorder::pipewire::{AppProps, Node, Source, classify, plan_links};
+use pnp_recorder::privacy::{Level, place};
 use pnp_recorder::session::{Campaign, Session, Track, days_ago, format_time};
 use pnp_recorder::waveform::View;
 
@@ -333,4 +334,35 @@ fn sessions_of_older_versions_can_be_opened() {
         "notes": "", "tracks": [], "markers": []}"#).unwrap();
     assert_eq!(Session::load(&folder).unwrap().title, "Old");
     std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn the_privacy_setting_decides_which_services_may_be_used() {
+    let services = |level: Level| -> Vec<&str> {
+        pnp_recorder::summary::SERVICES.iter().filter(|s| level.allows(s.1, s.2)).map(|s| s.0).collect()
+    };
+    assert_eq!(services(Level::World).len(), 7);
+    assert_eq!(services(Level::Eu), ["Mistral", "IONOS", "STACKIT", "Ollama on this computer"]);
+    assert_eq!(services(Level::Germany), ["IONOS", "Ollama on this computer"]);
+    assert_eq!(services(Level::Local), ["Ollama on this computer"]);
+    let speech: Vec<_> = pnp_recorder::transcript::SERVICES.iter().map(|s| place(s.1, s.2)).collect();
+    assert_eq!(speech, [Level::World, Level::World, Level::Eu, Level::Germany]);
+
+    assert_eq!(place("http://127.0.0.1:8080/v1", "whisper"), Level::Local);
+    assert_eq!(place("http://[::1]:8080/v1", "whisper"), Level::Local);
+    assert_eq!(place("https://eu.api.openai.com/v1", "gpt-transcribe"), Level::Eu);
+    // Ollama runs these on its own servers.
+    assert_eq!(place("http://localhost:11434/v1", "gpt-oss:120b-cloud"), Level::World);
+    assert!(Level::Local.check("http://localhost:11434/v1", "kimi:cloud").unwrap_err().contains("Ollama's servers"));
+    // Addresses that only look right.
+    for url in ["https://api.mistral.ai.example.com/v1", "https://example.com/api.mistral.ai", "https://localhost.example.com/v1",
+        "https://api.mistral.ai@example.com/v1", "https://example.com#api.mistral.ai", "http://api.mistral.ai/v1",
+        "https://us.api.mistral.ai/v1", "https://127.0.0.1.example.com/v1", ""] {
+        assert_eq!(place(url, "model"), Level::World, "{url}");
+        assert!(Level::Eu.check(url, "model").is_err() && Level::World.check(url, "model").is_ok());
+    }
+    // Everybody starts with what was possible before.
+    let old = pnp_recorder::settings::Settings::read(b"{}").unwrap();
+    assert_eq!(old.privacy, Level::World);
+    assert!(pnp_recorder::settings::Settings::read(br#"{"privacy":"germany"}"#).unwrap().privacy == Level::Germany);
 }

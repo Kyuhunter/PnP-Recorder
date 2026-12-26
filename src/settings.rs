@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use crate::privacy::Level;
 use crate::after::After;
 use crate::cleanup::Rule;
 use crate::notes::{CATEGORIES, SECRET};
@@ -43,6 +44,9 @@ pub struct Settings {
     /// The tags of categories whose notes are private unless told otherwise.
     #[serde(default)]
     pub private_categories: Vec<String>,
+    /// Which services may be used.
+    #[serde(default)]
+    pub privacy: Level,
     #[serde(default)]
     pub transcribe: Choices,
     #[serde(default)]

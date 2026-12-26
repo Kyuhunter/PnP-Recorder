@@ -12,11 +12,13 @@ use crate::session::Session;
 use crate::transcript::{Engine, Line};
 
 /// Services that are set up for you: name, address and model.
-pub const SERVICES: [(&str, &str, &str); 5] = [
+pub const SERVICES: [(&str, &str, &str); 7] = [
     ("Claude", "https://api.anthropic.com/v1", "claude-sonnet-5-6"),
     ("OpenAI", "https://api.openai.com/v1", "gpt-6.2-sol"),
     ("Groq", "https://api.groq.com/openai/v1", "openai/gpt-oss-120b"),
     ("Mistral", "https://api.mistral.ai/v1", "mistral-large-4"),
+    ("IONOS", "https://openai.inference.de-txl.ionos.com/v1", "openai/gpt-oss-120b"),
+    ("STACKIT", "https://api.openai-compat.model-serving.eu01.onstackit.cloud/v1", "openai/gpt-oss-120b"),
     ("Ollama on this computer", "http://localhost:11434/v1", ""),
 ];
 

@@ -1,0 +1,82 @@
+import { Palette } from "std-widgets.slint";
+
+// A slider with a few named positions, from the least to the most private.
+export component PrivacySlider inherits Rectangle {
+    in property <[string]> names;
+    in-out property <int> level;
+    callback moved(int);
+    property <length> part: self.width / max(1, root.names.length);
+    height: 52px;
+    accessible-role: slider;
+    accessible-label: "Privacy";
+    accessible-value: root.names[root.level];
+    accessible-value-minimum: 0;
+    accessible-value-maximum: root.names.length - 1;
+    accessible-value-step: 1;
+    accessible-action-increment => { root.go(root.level + 1); }
+    accessible-action-decrement => { root.go(root.level - 1); }
+    function go(to: int) {
+        if (to >= 0 && to < root.names.length && to != root.level) {
+            root.level = to;
+            root.moved(to);
+        }
+    }
+    focus := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.LeftArrow || event.text == Key.DownArrow) { root.go(root.level - 1); return accept; }
+            if (event.text == Key.RightArrow || event.text == Key.UpArrow) { root.go(root.level + 1); return accept; }
+            reject
+        }
+    }
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { focus.focus(); root.go(floor(self.mouse-x / root.part)); }
+        moved => { root.go(floor(self.mouse-x / root.part)); }
+    }
+    Rectangle { // the whole way
+        x: root.part / 2;
+        y: 12px;
+        width: root.part * (root.names.length - 1);
+        height: 4px;
+        border-radius: 2px;
+        background: Palette.foreground.transparentize(75%);
+    }
+    Rectangle { // up to the knob
+        x: root.part / 2;
+        y: 12px;
+        width: root.part * root.level;
+        height: 4px;
+        border-radius: 2px;
+        background: Palette.accent-background;
+    }
+    for name[i] in root.names: Rectangle {
+        x: i * root.part;
+        width: root.part;
+        Rectangle {
+            y: 9px;
+            width: 10px;
+            height: 10px;
+            border-radius: 5px;
+            background: i <= root.level ? Palette.accent-background : Palette.foreground.mix(Palette.background, 45%);
+        }
+        Text {
+            y: 28px;
+            width: parent.width;
+            text: name;
+            color: Palette.foreground;
+            font-weight: i == root.level ? 700 : 400;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+    }
+    Rectangle { // the knob
+        x: root.part * (root.level + 0.5) - 11px;
+        y: 3px;
+        width: 22px;
+        height: 22px;
+        border-radius: 11px;
+        background: Palette.accent-background;
+        border-width: focus.has-focus || area.has-hover ? 3px : 0px;
+        border-color: Palette.foreground;
+    }
+}

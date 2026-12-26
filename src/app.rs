@@ -23,6 +23,7 @@ use crate::session::{Campaign, OWN, Recording, Session, Track, days_ago, discord
 use crate::transcript::{self, Choices, Job, LOCAL_MODELS, Request, SERVICES, Transcript};
 use crate::notebook::{self, Mode as NoteMode, Outcome};
 use crate::pages::{self, Sorted};
+use crate::privacy::Level;
 use crate::recap::Kind as Look;
 use crate::ask::{self, Exchange, Question};
 use crate::remote::{Now, Reply, Server, Wish};
@@ -103,6 +104,8 @@ enum Dialog {
     /// Waiting for a key, and what to do then.
     Key(Receiver<Result<(), String>>, Then),
 }
+
+const FORBIDDEN: &str = "Not allowed by your privacy setting";
 
 enum KeyNews {
     /// Whether there are keys for transcriptions and summaries, at these addresses.
@@ -220,6 +223,8 @@ pub struct App {
     keys: (Sender<KeyNews>, Receiver<KeyNews>),
     /// The addresses whose models are shown or on their way, for transcriptions and summaries.
     listed: [Option<String>; 2],
+    /// Positions of the services that can be chosen for speech and texts.
+    offered: [Vec<usize>; 2],
     /// The key that is shown in the dialog about encryption.
     pending_key: Option<Key>,
 
@@ -289,6 +294,7 @@ impl App {
             notes_error: String::new(),
             keys: channel(),
             listed: [None, None],
+            offered: Default::default(),
             pending_key: None,
             dialogs: Default::default(),
             picked: channel(),
@@ -309,8 +315,7 @@ impl App {
         window.set_transcript(app.line_model.clone().into());
         let list = |names: Vec<&str>| ModelRc::from(names.into_iter().map(SharedString::from).collect::<Vec<_>>().as_slice());
         window.set_local_models(list(LOCAL_MODELS.iter().map(|m| m.label).collect()));
-        window.set_services(list(SERVICES.iter().map(|s| s.0).chain(["Other…"]).collect()));
-        window.set_summary_services(list(summary::SERVICES.iter().map(|s| s.0).chain(["Other…"]).collect()));
+        window.set_privacy_names(list(Level::ALL.iter().map(|level| level.name()).collect()));
         window.set_notes_suggestion(suggested_notes().display().to_string().into());
         window.set_languages(list(LANGUAGES.iter().map(|l| l.1).collect()));
 
@@ -1412,23 +1417,61 @@ impl App {
     // -- services ---------------------------------------------------------
 
     /// Show in the settings which models are used.
-    fn show_services(&self) {
+    fn show_services(&mut self) {
+        self.offer_services();
         let (choices, window) = (&self.settings.transcribe, self.window());
         let at = |position: Option<usize>, other: usize| position.unwrap_or(other) as i32;
         window.set_transcribe_online(choices.online);
         window.set_local_model(at(LOCAL_MODELS.iter().position(|m| m.name == choices.local_model), 0));
-        window.set_service(at(SERVICES.iter().position(|s| s.1 == choices.url), SERVICES.len()));
+        window.set_service(at(self.offered[0].iter().position(|i| SERVICES[*i].1 == choices.url), self.offered[0].len()));
         window.set_service_url(choices.url.as_str().into());
         window.set_online_model(choices.online_model.as_str().into());
         window.set_language(at(LANGUAGES.iter().position(|l| l.0 == choices.language), 0));
         let choices = &self.settings.summary;
-        window.set_summary_service(at(summary::SERVICES.iter().position(|s| s.1 == choices.url), summary::SERVICES.len()));
+        window.set_summary_service(at(self.offered[1].iter().position(|i| summary::SERVICES[*i].1 == choices.url), self.offered[1].len()));
         window.set_summary_url(choices.url.as_str().into());
         window.set_summary_model(choices.model.as_str().into());
         self.show_ask_service();
     }
 
+    /// List the services that the privacy setting allows, and those in use.
+    fn offer_services(&mut self) {
+        let level = self.settings.privacy;
+        let urls = self.service_urls();
+        let mut names: [Vec<SharedString>; 2] = Default::default();
+        for (i, services) in [&SERVICES[..], &summary::SERVICES[..]].into_iter().enumerate() {
+            self.offered[i] = (0..services.len()).filter(|n| level.allows(services[*n].1, "") || services[*n].1 == urls[i]).collect();
+            names[i] = self.offered[i].iter().map(|n| {
+                let (name, url, _) = services[*n];
+                if level.allows(url, "") { name.into() } else { slint::format!("{name} (not allowed)") }
+            }).chain(["Other…".into()]).collect();
+        }
+        let ([speech, texts], window) = (names, self.window());
+        window.set_services(ModelRc::new(VecModel::from(speech)));
+        window.set_summary_services(ModelRc::new(VecModel::from(texts)));
+        window.set_privacy(level as i32);
+        window.set_privacy_hint(level.explanation().into());
+    }
+
+    /// Say which of the chosen services can't be used.
+    fn show_forbidden(&self) {
+        let (level, window) = (self.settings.privacy, self.window());
+        let problem = |engine| level.check_engine(&engine).err().unwrap_or_default().into();
+        window.set_service_problem(problem(self.settings.transcribe.engine()));
+        window.set_summary_problem(problem(self.settings.summary.engine()));
+    }
+
+    pub fn set_privacy(&mut self, level: usize) {
+        let Some(level) = Level::ALL.get(level) else { return };
+        self.settings.privacy = *level;
+        self.save_settings();
+        self.listed = [None, None];
+        self.show_services();
+        self.look_for_keys();
+    }
+
     fn show_ask_service(&self) {
+        self.show_forbidden();
         let choices = &self.settings.summary;
         let name = summary::SERVICES.iter().find(|s| s.1 == choices.url).map_or(&*choices.url, |s| s.0);
         let model = if choices.model.is_empty() { "no model chosen" } else { &choices.model };
@@ -1487,6 +1530,8 @@ impl App {
             }
             if transcript::allowed_host(&url).is_none() {
                 self.show_models(i, &[], "Enter an address that starts with https:// to see the available models.");
+            } else if !self.settings.privacy.allows(&url, "") {
+                self.show_models(i, &[], ""); // the reason is shown already
             } else if !has_key[i] && url.starts_with("https") {
                 self.show_models(i, &[], "Save an API key to see the available models.");
             } else {
@@ -1502,7 +1547,7 @@ impl App {
     }
 
     pub fn select_service(&mut self, index: usize) {
-        let (_, url, model) = SERVICES.get(index).copied().unwrap_or_default();
+        let (_, url, model) = self.offered[0].get(index).map(|i| SERVICES[*i]).unwrap_or_default();
         self.window().set_service_url(url.into());
         self.window().set_online_model(model.into());
         self.window().set_service_key("".into()); // it belongs to the other service
@@ -1510,7 +1555,7 @@ impl App {
     }
 
     pub fn select_summary_service(&mut self, index: usize) {
-        let (_, url, model) = summary::SERVICES.get(index).copied().unwrap_or_default();
+        let (_, url, model) = self.offered[1].get(index).map(|i| summary::SERVICES[*i]).unwrap_or_default();
         self.window().set_summary_url(url.into());
         self.window().set_summary_model(model.into());
         self.window().set_summary_key("".into()); // it belongs to the other service
@@ -1603,6 +1648,9 @@ impl App {
         if choices.model.is_empty() || transcript::allowed_host(&choices.url).is_none() {
             return self.message("Please check the service", "Summaries need a service and a model. Choose them in the settings.");
         }
+        if let Err(error) = self.settings.privacy.check(&choices.url, &choices.model) {
+            return self.message(FORBIDDEN, &error);
+        }
         let name = summary::SERVICES.iter().find(|s| s.1 == choices.url).map_or(&*choices.url, |s| s.0);
         let cost = self.summary_request(session).ok().and_then(|request| request.summary).map_or(String::new(), |prompt|
             costs::estimate_text(&choices.url, &choices.model, prompt.system.len() + prompt.user.len()));
@@ -1658,6 +1706,7 @@ impl App {
         if choices.model.is_empty() || transcript::allowed_host(&choices.url).is_none() {
             return Err("Summaries need a service and a model. Choose them in the settings.".into());
         }
+        self.settings.privacy.check(&choices.url, &choices.model)?;
         let campaign = Self::campaign_name(session);
         let text = self.settings.campaign_about.get(campaign).map_or(String::new(), summary::About::text);
         let root = self.settings.notes.as_deref().filter(|_| !campaign.is_empty());
@@ -1667,7 +1716,7 @@ impl App {
         let lines = Transcript::load(&session.folder).unwrap_or_default().lines;
         let prompt = summary::prompt(&summary::Material { system: &choices.system, session, lines: &lines,
             instructions: &choices.instructions, setting: &setting, previous: &previous, pages: pages.as_deref() });
-        Ok(Request { session: session.folder.clone(), engine: choices.engine(), language: String::new(),
+        Ok(Request { privacy: self.settings.privacy, session: session.folder.clone(), engine: choices.engine(), language: String::new(),
             audio_keys: Vec::new(), names: Vec::new(), summary: Some(prompt), pages: false, question: None, reply: None, corrections: Vec::new() })
     }
 
@@ -1757,6 +1806,9 @@ impl App {
         if choices.model.is_empty() || transcript::allowed_host(&choices.url).is_none() {
             return self.message("Please check the service", "This needs a service and a model. Choose them in the settings.");
         }
+        if let Err(error) = self.settings.privacy.check(&choices.url, &choices.model) {
+            return self.message(FORBIDDEN, &error);
+        }
         let Ok(session) = Session::load(&folder) else { return };
         let (campaign, root) = (Self::campaign_name(&session), self.settings.notes.as_deref());
         let about = self.settings.campaign_about.get(campaign).map_or(String::new(), summary::About::text);
@@ -1775,7 +1827,7 @@ impl App {
             pages.retain(|page| !threads::is_page(&page.text));
         }
         let prompt = recap::prompt(kind, campaign, &about, &sessions, &threads, &pages, &wishes);
-        let request = Request { session: folder.clone(), engine: self.settings.summary.engine(), language: String::new(),
+        let request = Request { privacy: self.settings.privacy, session: folder.clone(), engine: self.settings.summary.engine(), language: String::new(),
             audio_keys: Vec::new(), names: Vec::new(), summary: Some(prompt), pages: false, question: None, reply: Some(kind.costs().into()), corrections: Vec::new() };
         *(if kind == Look::Preparation { &mut self.settings.preparation_wishes } else { &mut self.settings.recap_wishes }) = wishes;
         self.save_settings();
@@ -1904,6 +1956,9 @@ impl App {
         if choices.model.is_empty() || transcript::allowed_host(&choices.url).is_none() {
             return self.message("Please check the service", "Questions need a service and a model. Choose them in the settings.");
         }
+        if let Err(error) = self.settings.privacy.check(&choices.url, &choices.model) {
+            return self.message(FORBIDDEN, &error);
+        }
         self.save_now();
         if !ask::has_material(&self.library, &campaign) && self.settings.notes.is_none() {
             return self.message("Nothing to look at yet", "This campaign has no transcripts, summaries or notes so far.");
@@ -1912,7 +1967,7 @@ impl App {
             about: self.settings.campaign_about.get(&campaign).map_or(String::new(), summary::About::text),
             before: self.asked.get(&campaign).into_iter().flatten().map(|(exchange, _)| exchange.clone()).collect(),
             player: false, campaign: campaign.clone(), text: text.clone() };
-        let request = Request { session: self.library.clone(), engine: self.settings.summary.engine(), language: String::new(),
+        let request = Request { privacy: self.settings.privacy, session: self.library.clone(), engine: self.settings.summary.engine(), language: String::new(),
             audio_keys: Vec::new(), names: Vec::new(), summary: None, pages: false, question: Some(question), reply: None, corrections: Vec::new() };
         match Job::start(&request) {
             Ok(job) => {
@@ -2114,7 +2169,8 @@ impl App {
         let choices = &self.settings.summary;
         let refusal = match campaign {
             None => "No campaign uses this channel.",
-            _ if choices.model.is_empty() || transcript::allowed_host(&choices.url).is_none() => "Questions are not set up yet.",
+            _ if choices.model.is_empty() || transcript::allowed_host(&choices.url).is_none()
+                || !self.settings.privacy.allows(&choices.url, &choices.model) => "Questions are not set up yet.",
             _ if asked >= limit => "That's enough questions for today. Please try again tomorrow.",
             _ if share >= players::share(limit) => "You have asked your share of questions for today. The others can still ask.",
             _ if self.chat.questions.len() >= players::QUEUE => "Too many questions at once. Please try again in a minute.",
@@ -2166,7 +2222,7 @@ impl App {
         let Some(asked) = self.chat.questions.pop_front() else { return };
         let question = Question { library: self.library.clone(), notes: self.settings.notes.clone(), about: String::new(),
             player: true, before: Vec::new(), campaign: asked.campaign.clone(), text: asked.text.clone() };
-        let request = Request { session: self.library.clone(), engine: self.settings.summary.engine(), language: String::new(),
+        let request = Request { privacy: self.settings.privacy, session: self.library.clone(), engine: self.settings.summary.engine(), language: String::new(),
             audio_keys: Vec::new(), names: Vec::new(), summary: None, pages: false, question: Some(question), reply: None,
             corrections: Vec::new() };
         match Job::start(&request) {
@@ -2233,6 +2289,7 @@ impl App {
         if choices.model.is_empty() || transcript::allowed_host(&choices.url).is_none() {
             return Err("This needs a service and a model. Choose them in the settings.".into());
         }
+        self.settings.privacy.check(&choices.url, &choices.model)?;
         let about = self.settings.campaign_about.get(campaign).map_or(String::new(), summary::About::text);
         let setting = notebook::with_pages(&about, Some(root), campaign)?;
         let (names, summary) = (notebook::names(root, campaign), summary::shared(&session.folder));
@@ -2245,7 +2302,7 @@ impl App {
         let threads = threads::open(root, campaign);
         let material = summary::Material { system: "", session, lines: &lines, instructions: "", setting: &setting,
             previous: "", pages: Some(&names) };
-        let request = Request { session: session.folder.clone(), engine: choices.engine(), language: String::new(),
+        let request = Request { privacy: self.settings.privacy, session: session.folder.clone(), engine: choices.engine(), language: String::new(),
             audio_keys: Vec::new(), summary: Some(pages::prompt(&material, &summary, &found, &threads)), names: threads, pages: true, question: None, reply: None, corrections: Vec::new() };
         let list = found.iter().map(|page| page.name.as_str()).collect::<Vec<_>>().join(", ");
         Ok((request, list))
@@ -2292,6 +2349,9 @@ impl App {
         let Some(host) = transcript::allowed_host(&choices.url).filter(|_| !choices.model.is_empty()) else {
             return self.message("Please check the service", "This needs a service and a model. Choose them in the settings, under Summaries.");
         };
+        if let Err(error) = self.settings.privacy.check(&choices.url, &choices.model) {
+            return self.message(FORBIDDEN, &error);
+        }
         let Some(campaign) = self.campaigns.keys().nth(window.get_import_campaign().max(0) as usize).cloned() else { return };
         let chosen: Vec<_> = self.import.1.iter().zip(window.get_import_pages().iter()).filter(|(_, item)| item.chosen).map(|(page, _)| page).collect();
         let private = chosen.iter().filter(|page| notebook::is_private(&page.text)).count();
@@ -2321,7 +2381,7 @@ impl App {
         let mut names = self.settings.notes.as_deref().map_or(Vec::new(), |root| notebook::names(root, campaign));
         names.extend(sorting.sorted.pages.iter().map(|page| page.name.clone()));
         let prompt = pages::sort_prompt(campaign, &sorting.about, &names, &sorting.batches[sorting.done]);
-        let request = Request { session: self.library.clone(), engine: self.settings.summary.engine(), language: String::new(),
+        let request = Request { privacy: self.settings.privacy, session: self.library.clone(), engine: self.settings.summary.engine(), language: String::new(),
             audio_keys: Vec::new(), names: Vec::new(), summary: Some(prompt), pages: false, question: None, reply: Some("imports".into()),
             corrections: Vec::new() };
         match Job::start(&request) {
@@ -2647,6 +2707,9 @@ impl App {
         if self.job.is_some() {
             return self.message("Already busy", "Please wait for the other transcript or summary, or cancel it first.");
         }
+        if let Err(error) = self.settings.privacy.check_engine(&self.settings.transcribe.engine()) {
+            return self.message(FORBIDDEN, &error);
+        }
         let (choices, window) = (&self.settings.transcribe, self.window());
         let engine = if choices.online {
             if choices.online_model.is_empty() || transcript::allowed_host(&choices.url).is_none() {
@@ -2710,7 +2773,7 @@ impl App {
         if let (Some(root), Some(campaign)) = (&self.settings.notes, &session.campaign) {
             names.extend(notebook::names(root, &campaign.name));
         }
-        Request { session: session.folder.clone(), engine: choices.engine(), language: choices.language.clone(),
+        Request { privacy: self.settings.privacy, session: session.folder.clone(), engine: choices.engine(), language: choices.language.clone(),
             audio_keys: vault::known_keys(), summary: None, names, pages: false, question: None, reply: None, corrections }
     }
 
@@ -3976,6 +4039,7 @@ fn connect(window: &AppWindow, app: &Shared) {
     on!(on_keep_summary_texts, |app| app.keep_summary_texts());
     on!(on_summary_closed, |app, confirmed| app.summary_closed(confirmed));
     on!(on_settings_opened, |app| app.settings_opened());
+    on!(on_privacy_moved, |app, level| app.set_privacy(level as usize));
     on!(on_settings_changed, |app| app.settings_changed());
     on!(on_save_service_key, |app| app.save_key(false));
     on!(on_save_summary_key, |app| app.save_key(true));

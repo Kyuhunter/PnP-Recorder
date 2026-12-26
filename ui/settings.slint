@@ -1,5 +1,6 @@
 import { Button, CheckBox, ComboBox, LineEdit, ListView, Palette, ScrollView, TextEdit } from "std-widgets.slint";
 import { Choice } from "choice.slint";
+import { PrivacySlider } from "privacy.slint";
 
 component Heading inherits Text {
     color: Palette.foreground;
@@ -44,6 +45,7 @@ component Service inherits VerticalLayout {
     in property <[string]> models; // to choose from
     in property <string> models-status;
     in property <bool> saving;
+    in property <string> problem; // why it can't be used
     callback selected(int);
     callback changed;
     callback save-key;
@@ -56,6 +58,11 @@ component Service inherits VerticalLayout {
             current-index <=> root.service;
             selected => { root.selected(self.current-index); }
         }
+    }
+    if root.problem != "": Text {
+        text: root.problem;
+        color: Palette.color-scheme == ColorScheme.dark ? #ff8a80 : #b3261e;
+        wrap: word-wrap;
     }
     if root.service == root.services.length - 1: Setting {
         name: "Address";
@@ -155,6 +162,12 @@ export component SettingsPage inherits ScrollView {
     callback choose-backup;
     callback stop-backup;
     in property <string> notes-suggestion;
+    in property <[string]> privacy-names;
+    in-out property <int> privacy;
+    in property <string> privacy-hint;
+    callback privacy-moved(int);
+    in property <string> service-problem;
+    in property <string> summary-problem;
     in-out property <bool> online;
     in property <[string]> local-models;
     in-out property <int> local-model;
@@ -209,6 +222,17 @@ export component SettingsPage inherits ScrollView {
                 max-width: 760px;
                 horizontal-stretch: 1;
                 spacing: 8px;
+
+                Heading { text: "Privacy: where may models run?"; }
+                PrivacySlider {
+                    names: root.privacy-names;
+                    level <=> root.privacy;
+                    moved(level) => { root.privacy-moved(level); }
+                }
+                Hint {
+                    height: 56px; // so that nothing moves with the slider
+                    text: root.privacy-hint + " This applies to transcripts, summaries, page updates and questions. Calls, and what the bot posts, always go through Discord.";
+                }
 
                 Heading { text: "Recordings"; }
                 Setting {
@@ -369,6 +393,7 @@ export component SettingsPage inherits ScrollView {
                     saved: root.key-saved;
                     models: root.models;
                     models-status: root.models-status;
+                    problem: root.service-problem;
                     saving: root.saving-key;
                     selected(i) => { root.service-selected(i); }
                     changed => { root.changed(); }
@@ -394,6 +419,7 @@ export component SettingsPage inherits ScrollView {
                     saved: root.summary-key-saved;
                     models: root.summary-models;
                     models-status: root.summary-models-status;
+                    problem: root.summary-problem;
                     saving: root.saving-key;
                     selected(i) => { root.summary-service-selected(i); }
                     changed => { root.changed(); }

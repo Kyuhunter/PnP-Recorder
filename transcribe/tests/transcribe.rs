@@ -310,3 +310,22 @@ fn models_that_fit_are_listed() {
     assert_eq!(list(&url, None, true).unwrap(), ["my-model"]); // nothing looks right, so all of them
     assert!(list(&url, None, true).is_err());
 }
+
+#[test]
+fn the_helper_refuses_services_that_the_privacy_setting_forbids() {
+    let ask = |privacy: &str| {
+        let folder = std::env::temp_dir().join(format!("pnp-privacy-{}", std::process::id()));
+        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_pnp-transcribe")).env("XDG_CONFIG_HOME", &folder)
+            .env("PATH", &folder) // no password store
+            .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+        writeln!(child.stdin.take().unwrap(), r#"{{{privacy}"session":"/nowhere","language":"de","engine":{{"online":{{"url":"https://api.mistral.ai/v1","model":"m"}}}}}}"#).unwrap();
+        String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap()
+    };
+    for level in ["germany", "local"] {
+        let said = ask(&format!(r#""privacy":"{level}","#));
+        assert!(said.contains("Your privacy setting is"), "{said}");
+    }
+    assert!(ask(r#""privacy":"eu","#).contains("There is no API key"));
+    let said = ask(""); // must not be taken for "worldwide"
+    assert!(!said.contains("There is no API key"), "{said}");
+}

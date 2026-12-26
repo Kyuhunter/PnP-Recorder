@@ -302,7 +302,19 @@ fn main() {
                 shot("settings");
                 ui.set_online_model("".into());
                 ui.invoke_settings_changed();
-                click(735.0, 176.0); // the button for automatic deletion
+                click(495.0, 106.0); // the privacy slider, at Germany
+                assert_eq!(ui.get_privacy(), 2);
+                assert_eq!(ui.get_summary_services().iter().collect::<Vec<_>>(), ["Claude (not allowed)", "IONOS", "Ollama on this computer", "Other…"]);
+                assert_eq!((ui.get_summary_service(), ui.get_service()), (0, 0)); // still shown, but not used
+                assert!(ui.get_summary_problem().contains("Germany only") && ui.get_service_problem().contains("Germany only"));
+                shot("privacy");
+                ui.invoke_open_transcribe();
+                assert!(!ui.get_transcribe_asking() && ui.get_dialog_title() == "Not allowed by your privacy setting");
+                press(Key::Return.into());
+                click(115.0, 106.0); // worldwide
+                assert_eq!((ui.get_privacy(), ui.get_summary_problem().as_str(), ui.get_service_problem().as_str()), (0, "", ""));
+                assert_eq!((ui.get_service(), ui.get_summary_services().row_count()), (1, 8));
+                click(735.0, 346.0); // the button for automatic deletion
                 assert!(ui.get_cleanup_asking());
                 click(299.0, 341.0); // the last choice
                 assert_eq!(ui.get_cleanup_mode(), 2);
@@ -329,7 +341,7 @@ fn main() {
                 assert_eq!(ui.get_summary_models().row_count(), 0); // a model is entered there
                 ui.invoke_open_settings();
                 shot("models-top");
-                send(WindowEvent::PointerScrolled { position: slint::LogicalPosition::new(900.0, 400.0), delta_x: 0.0, delta_y: -743.0 });
+                send(WindowEvent::PointerScrolled { position: slint::LogicalPosition::new(900.0, 400.0), delta_x: 0.0, delta_y: -913.0 });
                 shot("models");
                 click(400.0, 439.0); // one of them
                 assert!(ui.get_online_model().starts_with("whisper-"), "{}", ui.get_online_model());

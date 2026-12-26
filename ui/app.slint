@@ -154,6 +154,12 @@ export component AppWindow inherits Window {
     in-out property <string> summary;
     in property <string> summarizing; // while working
     in property <[string]> summary-services;
+    in property <[string]> privacy-names;
+    in-out property <int> privacy;
+    in property <string> privacy-hint;
+    callback privacy-moved(int);
+    in property <string> service-problem;
+    in property <string> summary-problem;
     in-out property <bool> summary-asking;
     in-out property <int> summary-service;
     in-out property <string> summary-url;
@@ -810,6 +816,12 @@ export component AppWindow inherits Window {
                 change-shortcuts => { root.change-shortcuts(); }
                 costs-checked: root.costs-checked;
                 notes-suggestion: root.notes-suggestion;
+                privacy-names: root.privacy-names;
+                privacy <=> root.privacy;
+                privacy-hint: root.privacy-hint;
+                privacy-moved(level) => { root.privacy-moved(level); }
+                service-problem: root.service-problem;
+                summary-problem: root.summary-problem;
                 online <=> root.transcribe-online;
                 local-models: root.local-models;
                 local-model <=> root.local-model;

@@ -31,6 +31,7 @@ const CLAUDE: &str = "api.anthropic.com";
 const OPENAI: &str = "api.openai.com";
 const GROQ: &str = "api.groq.com";
 const MISTRAL: &str = "api.mistral.ai";
+const IONOS: &str = "openai.inference.de-txl.ionos.com";
 
 const PRICES: &[(&str, &[&str], Price)] = &[
     (CLAUDE, &["claude-fable-5-2"], Tokens(8.0, 40.0)),
@@ -63,6 +64,13 @@ const PRICES: &[(&str, &[&str], Price)] = &[
     (MISTRAL, &["mistral-small-4-0-26-03", "mistral-small-2603", "mistral-small-latest"], Tokens(0.15, 0.6)),
     (MISTRAL, &["voxtral-small-transcribe-3-1"], Minute(0.004, 0.0)),
     (MISTRAL, &["voxtral-mini-transcribe-3-1"], Minute(0.0035, 0.0)),
+    (IONOS, &["openai/gpt-oss-120b"], Tokens(0.17, 0.71)),
+    (IONOS, &["Qwen/Qwen3.8-27B"], Tokens(0.45, 2.7)),
+    (IONOS, &["Qwen/Qwen3.5-397B-A17B"], Tokens(0.67, 4.0)),
+    (IONOS, &["Qwen/Qwen3.5-9B"], Tokens(0.11, 0.17)),
+    (IONOS, &["mistralai/Mistral-Small-24B-Instruct"], Tokens(0.11, 0.33)),
+    (IONOS, &["meta-llama/Llama-3.3-70B-Instruct"], Tokens(0.71, 0.71)),
+    (IONOS, &["openai/whisper-large-v3"], Minute(0.0028, 0.0)),
 ];
 
 /// What was used of a model.
