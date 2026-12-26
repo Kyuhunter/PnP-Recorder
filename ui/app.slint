@@ -5,6 +5,7 @@ import { CleanupDialog } from "cleanup.slint";
 import { EncryptionDialog } from "encryption.slint";
 import { PrivateCategory, SettingsPage } from "settings.slint";
 import { CampaignDialog, PageItem, PagesDialog } from "campaign.slint";
+import { ImportDialog, ImportItem } from "import.slint";
 import { AskPage, MessageItem } from "ask.slint";
 import { CorrectDialog, MoveDialog } from "correct.slint";
 import { RecapDialog } from "recap.slint";
@@ -266,6 +267,24 @@ export component AppWindow inherits Window {
     callback notes-open;
     callback notes-stop;
     callback notes-create-structure;
+    in property <bool> import-asking;
+    in property <[string]> import-campaigns;
+    in-out property <int> import-campaign;
+    in property <[string]> import-places;
+    in-out property <int> import-place;
+    in-out property <bool> import-split;
+    in-out property <bool> import-private;
+    in property <[ImportItem]> import-pages;
+    in property <int> import-chosen;
+    in property <string> import-status;
+    in property <bool> import-reading;
+    callback open-import;
+    callback close-import;
+    callback choose-import(bool);
+    callback change-import;
+    callback toggle-import(int, bool);
+    callback toggle-all-import(bool);
+    callback import-notes;
     callback open-bot;
     callback check-bot;
     callback open-portal;
@@ -809,6 +828,7 @@ export component AppWindow inherits Window {
                 choose-notes => { root.notes-choose(); }
                 stop-notes => { root.notes-stop(); }
                 create-structure => { root.notes-create-structure(); }
+                import-notes => { root.open-import(); }
                 changed => { root.settings-changed(); }
                 service-selected(i) => { root.service-selected(i); }
                 save-key => { root.save-service-key(); }
@@ -1264,6 +1284,25 @@ export component AppWindow inherits Window {
         again => { root.pages-asking = false; root.ask-for-pages(); }
         add => { root.add-pages(); keys.focus(); }
         closed => { root.pages-asking = false; keys.focus(); }
+    }
+
+    if root.import-asking: ImportDialog {
+        campaigns: root.import-campaigns;
+        campaign <=> root.import-campaign;
+        places: root.import-places;
+        place <=> root.import-place;
+        split <=> root.import-split;
+        private <=> root.import-private;
+        pages: root.import-pages;
+        chosen: root.import-chosen;
+        status: root.import-status;
+        reading: root.import-reading;
+        choose(folder) => { root.choose-import(folder); }
+        changed => { root.change-import(); }
+        toggled(i, on) => { root.toggle-import(i, on); }
+        toggle-all(on) => { root.toggle-all-import(on); }
+        add => { root.import-notes(); keys.focus(); }
+        closed => { root.close-import(); keys.focus(); }
     }
 
     if root.bot-asking: BotDialog {

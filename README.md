@@ -166,6 +166,19 @@ again for new campaigns. New pages then go to the folder that fits. Without thes
 - Sessions without a campaign get no note. **Move…** on the Review tab puts a session into a campaign
   or into another one, and its note follows.
 
+### Importing old notes
+
+**Import…** under **Old notes** in the settings turns files you already have into pages of a campaign: Markdown (also
+a whole folder or vault), text, Word (`.docx`), LibreOffice (`.odt`) and PDF. Word and LibreOffice files need the
+program `unzip`, PDF files `pdftotext` from poppler. You see a list first and choose what is imported and into which folder.
+
+- Your files stay as they are, and existing pages aren't changed. If a name is taken, the new page gets a number.
+  Importing the same notes twice adds nothing.
+- One long file can become a page for every section.
+- Pages marked as private stay private, also when they are split. **Mark all as private** keeps everything you import
+  from language models. Otherwise, parts of these pages can be sent to the service you chose for summaries.
+- Pictures, tables' layout and other formatting aren't imported.
+
 ### Keeping pages up to date
 
 **Update pages…** next to a session's summary asks the model what is new about characters, places, factions,

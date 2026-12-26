@@ -373,6 +373,35 @@ fn main() {
                 shot("structure");
                 press(Key::Return.into());
                 shot("structure-button");
+                // Old notes: two files, one with several sections, and a page that is there already.
+                let old = notes.with_file_name("old");
+                std::fs::create_dir_all(old.join("People")).unwrap();
+                std::fs::write(old.join("Log.md"), "# The mill\nBroken\n# The feast\nLoud\n").unwrap();
+                std::fs::write(old.join("People/Ismark.txt"), "Sold us out").unwrap();
+                std::fs::write(old.join("map.png"), "").unwrap();
+                ui.invoke_open_import();
+                shot("import-empty");
+                app.borrow_mut().read_notes(vec![old]);
+                assert!(ui.get_import_reading());
+                for _ in 0..100 {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                    app.borrow_mut().tick();
+                    if !ui.get_import_reading() { break; }
+                }
+                assert_eq!((ui.get_import_chosen(), ui.get_import_status().as_str()), (2, "Left out: 1 file of another kind, such as pictures."));
+                ui.set_import_split(true);
+                ui.invoke_change_import();
+                assert_eq!(ui.get_import_chosen(), 3);
+                ui.invoke_toggle_import(0, false);
+                assert_eq!(ui.get_import_chosen(), 2);
+                shot("import");
+                ui.invoke_import_notes();
+                assert_eq!((ui.get_dialog_title().as_str(), ui.get_dialog_text().as_str()), ("Your notes are imported", "2 pages added to Curse of Strahd."));
+                assert!(!ui.get_import_asking() && !notes.join("Curse of Strahd/The mill.md").exists());
+                assert_eq!(std::fs::read_to_string(notes.join("Curse of Strahd/People/Ismark.md")).unwrap(), "Sold us out");
+                press(Key::Return.into());
+                std::fs::remove_file(notes.join("Curse of Strahd/People/Ismark.md")).unwrap();
+                std::fs::remove_file(notes.join("Curse of Strahd/The feast.md")).unwrap();
                 ui.set_tab(1);
                 std::fs::write(notes.join("Curse of Strahd/Strahd.md"), "Counts are vampires").unwrap();
                 ui.set_panel(2);

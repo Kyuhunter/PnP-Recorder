@@ -185,6 +185,7 @@ export component SettingsPage inherits ScrollView {
     callback choose-notes;
     callback stop-notes;
     callback create-structure;
+    callback import-notes;
     callback changed;
     callback service-selected(int);
     callback save-key;
@@ -301,6 +302,11 @@ export component SettingsPage inherits ScrollView {
                     name: "Structure";
                     Value { text: "Folders and first pages for each campaign"; }
                     Button { text: "Create structure"; clicked => { root.create-structure(); } }
+                }
+                if root.notes-folder != "": Setting {
+                    name: "Old notes";
+                    Value { text: "Turn files you already have into pages"; }
+                    Button { text: "Import…"; clicked => { root.import-notes(); } }
                 }
                 Hint {
                     text: (root.notes-folder == "" ? "Suggestion: " + root.notes-suggestion + ". " : "")

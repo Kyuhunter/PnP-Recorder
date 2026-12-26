@@ -28,7 +28,7 @@ use crate::remote::{Now, Reply, Server, Wish};
 use crate::service_key;
 use crate::after::{After, Step};
 use crate::pages::Thread;
-use crate::{backup, costs, discord, guard, notes, recap, settings, threads, turns};
+use crate::{backup, costs, discord, guard, import, notes, recap, settings, threads, turns};
 use crate::watch::{self, State, Watch};
 use crate::summary;
 use crate::vault::{self, Conversion, Encryption, Key, Store};
@@ -124,6 +124,9 @@ enum Picked {
     Notes(PathBuf),
     Backup(PathBuf),
     Export(PathBuf),
+    /// Old notes, one path per line.
+    Import(PathBuf),
+    Read(import::Files),
 }
 
 pub struct App {
@@ -139,6 +142,8 @@ pub struct App {
     chat: Chat,
     /// The recovery key in the clipboard, and until when.
     copied: Option<(Running, Instant)>,
+    /// Old notes as they were read, and the pages that are made of them.
+    import: (Vec<import::Page>, Vec<import::Page>),
     info_due: Instant,
 
     /// All campaigns by name, with the highest session number so far.
@@ -226,6 +231,7 @@ impl App {
             bot: BotState::default(),
             chat: Chat::default(),
             copied: None,
+            import: Default::default(),
             info_due: Instant::now(),
             campaigns: BTreeMap::new(),
             filter: None,
@@ -3016,6 +3022,141 @@ impl App {
         });
     }
 
+    // -- old notes --------------------------------------------------------
+
+    pub fn open_import(&mut self) {
+        let window = self.window();
+        if self.campaigns.is_empty() {
+            return self.message("No campaigns yet", "Add a campaign on the Record tab first.");
+        }
+        self.close_import();
+        let campaigns: Vec<SharedString> = self.campaigns.keys().map(Into::into).collect();
+        let current = self.settings.campaign.as_ref().and_then(|name| self.campaigns.keys().position(|c| c == name));
+        let places = ["The campaign's own"].into_iter().chain(notebook::FOLDERS.iter().map(|(_, name)| *name)).chain(["Sessions"]);
+        window.set_import_campaigns(list(campaigns));
+        window.set_import_campaign(current.unwrap_or(0) as i32);
+        window.set_import_places(list(places.map(SharedString::from).collect()));
+        window.set_import_place(0);
+        window.set_import_split(false);
+        window.set_import_private(false);
+        window.set_import_status("".into());
+        window.set_import_reading(false);
+        window.set_import_asking(true);
+    }
+
+    pub fn close_import(&mut self) {
+        self.import = Default::default();
+        self.window().set_import_pages(list(Vec::new()));
+        self.window().set_import_asking(false);
+    }
+
+    pub fn choose_import(&mut self, folder: bool) {
+        let mut kde = command("kdialog");
+        kde.args(["--title", "Which notes to import"]);
+        let mut gnome = command("zenity");
+        gnome.args(["--file-selection", "--title=Which notes to import"]);
+        if folder {
+            kde.arg("--getexistingdirectory").arg(home());
+            gnome.arg("--directory");
+        } else {
+            let patterns = import::KINDS.map(|kind| format!("*.{kind}")).join(" ");
+            kde.args(["--multiple", "--separate-output", "--getopenfilename"]).arg(home()).arg(format!("Notes ({patterns})"));
+            gnome.args(["--multiple", "--separator=\n"]).arg(format!("--file-filter=Notes | {patterns}"));
+        }
+        self.pick(kde, gnome, Picked::Import);
+    }
+
+    pub fn read_notes(&mut self, paths: Vec<PathBuf>) {
+        let window = self.window();
+        if !window.get_import_asking() || window.get_import_reading() {
+            return;
+        }
+        window.set_import_reading(true);
+        window.set_import_status("Reading…".into());
+        let sender = self.picked.0.clone();
+        thread::spawn(move || sender.send(Picked::Read(import::read(&paths))));
+    }
+
+    fn show_import(&mut self, files: import::Files) {
+        let window = self.window();
+        window.set_import_reading(false);
+        if !window.get_import_asking() {
+            return;
+        }
+        let mut status = Vec::new();
+        if files.pages.is_empty() {
+            status.push("No notes found there.".to_owned());
+        }
+        if files.others > 0 {
+            status.push(format!("Left out: {} of another kind, such as pictures.", count(files.others, "file", "files")));
+        }
+        status.extend(files.problems.iter().take(5).cloned());
+        if files.problems.len() > 5 {
+            status.push(format!("{} more couldn't be used.", files.problems.len() - 5));
+        }
+        window.set_import_status(status.join("\n").into());
+        self.import.0 = files.pages;
+        self.change_import();
+    }
+
+    /// Show what the pages will be.
+    pub fn change_import(&mut self) {
+        let window = self.window();
+        self.import.1 = if window.get_import_split() { self.import.0.iter().flat_map(import::split).collect() } else { self.import.0.clone() };
+        let items: Vec<_> = self.import.1.iter().map(|page| {
+            let folder = page.folder.display().to_string();
+            let start: String = notebook::body(&page.text).split_whitespace().take(20).collect::<Vec<_>>().join(" ").chars().take(120).collect();
+            ImportItem { name: page.name.as_str().into(), chosen: true,
+                about: if folder.is_empty() { start } else { format!("{folder} · {start}") }.into() }
+        }).collect();
+        window.set_import_chosen(items.len() as i32);
+        window.set_import_pages(list(items));
+    }
+
+    pub fn toggle_import(&mut self, index: Option<i32>, on: bool) {
+        let window = self.window();
+        let pages = window.get_import_pages();
+        for (i, mut page) in pages.iter().enumerate() {
+            if page.chosen != on && index.is_none_or(|index| index == i as i32) {
+                page.chosen = on;
+                pages.set_row_data(i, page);
+            }
+        }
+        window.set_import_chosen(pages.iter().filter(|page| page.chosen).count() as i32);
+    }
+
+    pub fn import_notes(&mut self) {
+        let window = self.window();
+        let Some(root) = self.settings.notes.clone() else { return };
+        let Some(campaign) = self.campaigns.keys().nth(window.get_import_campaign().max(0) as usize).cloned() else { return };
+        let place = match window.get_import_place() {
+            place @ 1.. => notebook::FOLDERS.get(place as usize - 1).map_or("Sessions", |(_, name)| *name),
+            _ => "",
+        };
+        let mut pages = std::mem::take(&mut self.import.1);
+        if window.get_import_private() {
+            pages.iter_mut().for_each(|page| page.text = import::make_private(&page.text));
+        }
+        let chosen: Vec<_> = pages.iter().zip(window.get_import_pages().iter()).filter(|(_, item)| item.chosen).map(|(page, _)| page).collect();
+        let result = import::add(&root, &campaign, place, &chosen);
+        self.close_import();
+        match result {
+            Ok(done) => {
+                let mut lines = vec![format!("{} added to {campaign}.", count(done.added, "page", "pages"))];
+                if done.same > 0 {
+                    lines.push(format!("{} there already, with the same text.", if done.same == 1 { "1 was".into() } else { format!("{} were", done.same) }));
+                }
+                if !done.renamed.is_empty() {
+                    let more = done.renamed.len().saturating_sub(8);
+                    lines.push(format!("Their names were taken, so these got a number: {}{}.",
+                        done.renamed.iter().take(8).cloned().collect::<Vec<_>>().join(", "), if more > 0 { format!(" and {more} more") } else { String::new() }));
+                }
+                self.message("Your notes are imported", &lines.join("\n"));
+            }
+            Err(error) => self.message("Can't import everything", &format!("{error}\nWhat was added until then stays. You can import the same notes again: nothing is added twice.")),
+        }
+    }
+
     fn choose_folder(&mut self) {
         let start = self.library.ancestors().find(|p| p.exists()).unwrap_or(Path::new("/")).to_owned();
         let mut kde = command("kdialog");
@@ -3057,6 +3198,8 @@ impl App {
             }
             Picked::Notes(folder) => self.use_notes(Some(folder)),
             Picked::Backup(folder) => self.use_backup(Some(folder)),
+            Picked::Import(paths) => self.read_notes(paths.to_string_lossy().lines().map(PathBuf::from).collect()),
+            Picked::Read(files) => self.show_import(files),
             Picked::Export(path) if codec(&path).is_some() => self.export_to(&path),
             Picked::Export(path) => {
                 let mut name = path.into_os_string();
@@ -3596,6 +3739,13 @@ fn connect(window: &AppWindow, app: &Shared) {
     on!(on_save_summary_key, |app| app.save_key(true));
     on!(on_notes_use_suggestion, |app| app.use_notes(Some(suggested_notes())));
     on!(on_notes_create_structure, |app| app.create_structure());
+    on!(on_open_import, |app| app.open_import());
+    on!(on_close_import, |app| app.close_import());
+    on!(on_choose_import, |app, folder| app.choose_import(folder));
+    on!(on_change_import, |app| app.change_import());
+    on!(on_toggle_import, |app, index, on| app.toggle_import(Some(index), on));
+    on!(on_toggle_all_import, |app, on| app.toggle_import(None, on));
+    on!(on_import_notes, |app| app.import_notes());
     window.set_can_change_shortcuts(std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|desktop| desktop.contains("KDE")));
     window.on_change_shortcuts(|| drop(thread::spawn(|| command("systemsettings").arg("kcm_keys").status())));
     on!(on_choose_backup, |app| app.choose_backup());
@@ -3630,6 +3780,14 @@ fn connect(window: &AppWindow, app: &Shared) {
             CloseRequestResponse::KeepWindowShown
         }
     });
+}
+
+fn list<T: Clone + 'static>(items: Vec<T>) -> ModelRc<T> {
+    ModelRc::new(VecModel::from(items))
+}
+
+fn count(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
 }
 
 /// Run `every_tick` 20 times a second for as long as the timer lives.

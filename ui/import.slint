@@ -1,0 +1,78 @@
+import { Button, CheckBox, ComboBox, ListView } from "std-widgets.slint";
+import { Label, Window } from "summary.slint";
+
+export struct ImportItem { name: string, about: string, chosen: bool }
+
+// Lets people choose which of their old notes become pages.
+export component ImportDialog inherits Window {
+    in property <[string]> campaigns;
+    in-out property <int> campaign;
+    in property <[string]> places;
+    in-out property <int> place;
+    in-out property <bool> split;
+    in-out property <bool> private;
+    in property <[ImportItem]> pages;
+    in property <int> chosen;
+    in property <string> status;
+    in property <bool> reading;
+    callback choose(bool); // whether to choose a folder
+    callback changed;
+    callback toggled(int, bool);
+    callback toggle-all(bool);
+    callback add;
+    title: "Import old notes";
+    wide: 760px;
+    Label { text: "Each file becomes a page of the campaign. Your files stay as they are, and pages that exist aren't changed. Markdown, text, Word (.docx), LibreOffice (.odt) and PDF files work."; }
+    HorizontalLayout {
+        spacing: 8px;
+        Button { text: "Choose files…"; enabled: !root.reading; clicked => { root.choose(false); } }
+        Button { text: "Choose folder…"; enabled: !root.reading; clicked => { root.choose(true); } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    if root.status != "": Label { text: root.status; opacity: 0.8; }
+    if root.pages.length > 0: HorizontalLayout {
+        spacing: 8px;
+        Label { text: "Campaign:"; vertical-alignment: center; }
+        ComboBox { horizontal-stretch: 1; model: root.campaigns; current-index <=> root.campaign; }
+        Label { text: "Folder:"; vertical-alignment: center; }
+        ComboBox { width: 190px; model: root.places; current-index <=> root.place; }
+    }
+    if root.pages.length > 0: CheckBox {
+        text: "Make a page of every section, where a file has several headings";
+        checked <=> root.split;
+        toggled => { root.changed(); }
+    }
+    if root.pages.length > 0: CheckBox { text: "Mark all as private"; checked <=> root.private; }
+    if root.pages.length > 0: Label {
+        text: root.private ? "The text of these pages is never sent to a language model or shown in Discord. The Ask tab doesn't find it either."
+            : "The Ask tab, summaries and page updates can use these pages, and send parts of them to the service you chose for summaries. In Discord, players only see the ones with the property “shared: true”.";
+        opacity: 0.7;
+    }
+    if root.pages.length > 0: ListView {
+        vertical-stretch: 1;
+        min-height: 90px;
+        preferred-height: min(300px, root.pages.length * 30px + 4px);
+        for page[i] in root.pages: HorizontalLayout {
+            height: 30px;
+            padding-right: 14px;
+            spacing: 8px;
+            CheckBox { text: page.name; checked: page.chosen; toggled => { root.toggled(i, self.checked); } }
+            Text { horizontal-stretch: 1; min-width: 0px; text: page.about; overflow: elide; opacity: 0.7; vertical-alignment: center; }
+        }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        if root.pages.length > 0: Button {
+            text: root.chosen == root.pages.length ? "Untick all" : "Tick all";
+            clicked => { root.toggle-all(root.chosen != root.pages.length); }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        if root.pages.length > 0: Button {
+            text: "Import " + root.chosen + (root.chosen == 1 ? " page" : " pages");
+            primary: true;
+            enabled: root.chosen > 0;
+            clicked => { root.add(); }
+        }
+        Button { text: "Close"; clicked => { root.closed(); } }
+    }
+}

@@ -14,6 +14,7 @@ pub mod overlay;
 pub mod pages;
 pub mod pipewire;
 pub mod guard;
+pub mod import;
 pub mod notebook;
 pub mod notes;
 pub mod player;

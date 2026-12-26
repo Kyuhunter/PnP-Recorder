@@ -259,7 +259,7 @@ pub fn move_session(root: &Path, old: &Session, new: &Session) -> io::Result<()>
 }
 
 /// Folders for pages, by their kind.
-const FOLDERS: [(&str, &str); 5] = [("character", "Characters"), ("place", "Places"), ("faction", "Factions"),
+pub(crate) const FOLDERS: [(&str, &str); 5] = [("character", "Characters"), ("place", "Places"), ("faction", "Factions"),
     ("item", "Items"), ("lore", "Lore")];
 
 /// Set up a campaign's folder. Returns what was missing; nothing that exists is changed.
@@ -289,6 +289,7 @@ pub fn create_structure(root: &Path, campaign: &str) -> io::Result<Vec<String>> 
 pub fn names(root: &Path, campaign: &str) -> Vec<String> {
     let folder = campaign_folder(root, campaign);
     let mut pages: Vec<_> = notes(&folder).into_iter()
+        .filter(|path| !path.starts_with(folder.join("Sessions"))) // old session notes aren't called like anyone
         .filter(|path| fs::read_to_string(path).is_ok_and(|text| !text.contains(MARK) && !crate::threads::is_page(&text)))
         .map(|path| (fs::metadata(&path).and_then(|m| m.modified()).ok(), stem(&path))).collect();
     pages.sort_by(|a, b| b.cmp(a));
@@ -342,6 +343,16 @@ pub(crate) fn is_private(text: &str) -> bool {
 
 fn is_shared(text: &str) -> bool {
     properties(text).0.iter().any(|(name, values)| name == "shared" && values == &["true"])
+}
+
+/// Whether the app wrote this note, or a part of it.
+pub(crate) fn is_ours(text: &str) -> bool {
+    text.contains(MARK)
+}
+
+/// A page without its properties.
+pub(crate) fn body(text: &str) -> &str {
+    properties(text).1
 }
 
 /// The properties at the top of a page, in lower case, and the rest of it.
