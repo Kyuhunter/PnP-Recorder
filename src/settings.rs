@@ -90,6 +90,9 @@ pub struct Settings {
     pub after: After,
     #[serde(default)]
     pub unfinished: Vec<PathBuf>,
+    /// Those of them where all steps are wanted, whatever `after` says.
+    #[serde(default)]
+    pub auto: Vec<PathBuf>,
     /// Selected sources as (key, name). None until the first choice is made.
     pub sources: Option<Vec<(String, String)>>,
 }

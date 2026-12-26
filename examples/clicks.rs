@@ -776,6 +776,17 @@ fn main() {
                 ui.set_tab(1);
                 ui.set_panel(0);
                 assert_eq!((ui.get_offers().row_count(), ui.get_dialog_text().as_str()), (0, "")); // it's for the running session
+                ui.set_panel(4);
+                ui.invoke_open_steps();
+                let steps = || ui.get_steps().iter().map(|step| (step.title.to_string(), step.is)).collect::<Vec<_>>();
+                let is = |title: &str| steps().iter().find(|step| step.0.starts_with(title)).unwrap_or_else(|| panic!("{title}")).1;
+                assert_eq!((is("Enter"), is("Transcribe"), is("Check"), is("Summarise"), is("Approve"), is("Update")), (1, 1, 0, 1, 1, 1), "{:?}", steps());
+                assert!(!ui.get_steps_can_run() && ui.get_steps_progress() == "5 of 6 done", "{}", ui.get_steps_progress());
+                ui.invoke_skip_step(2);
+                assert!(is("Check") == 2 && ui.get_steps_progress() == "Everything is done");
+                ui.invoke_skip_step(2);
+                assert_eq!(is("Check"), 0);
+                shot("steps");
                 ui.set_tab(4);
                 let search = |text: &str| {
                     ui.set_search_query(text.into());

@@ -622,3 +622,23 @@ fn a_second_opinion_settles_or_shows_both() {
     transcript.correct(1, "Die Strände");
     assert!(transcript.lines[1].fixed && transcript.lines[1].other.is_none() && transcript.doubtful().is_empty());
 }
+
+#[test]
+fn the_checklist_tells_what_is_next() {
+    use pnp_recorder::steps::{Is, Pages, State, Todo, list};
+    let open = |state: &State| list(state).into_iter().filter(|step| step.is == Is::Open).map(|step| step.todo).collect::<Vec<_>>();
+    let is = |state: &State, todo| list(state).into_iter().find(|step| step.todo == todo).map(|step| step.is);
+    let new = State { pages: Pages::Open, ..State::default() };
+    assert_eq!(open(&new), [Todo::Characters, Todo::Transcribe]);
+    assert_eq!((is(&new, Todo::Offers), is(&new, Todo::Pages)), (None, Some(Is::Blocked)));
+    assert_eq!(is(&State { audio_gone: true, ..State::default() }, Todo::Transcribe), Some(Is::Blocked));
+    let heard = State { has_roles: true, has_transcript: true, has_lines: true, check: "2 names", offers: 1, ..State::default() };
+    assert_eq!(open(&heard), [Todo::Check, Todo::Offers, Todo::Summarize]);
+    assert_eq!(is(&heard, Todo::Pages), None, "no folder for notes");
+    let skipped = State { skipped: &[Todo::Check, Todo::Summarize], ..heard };
+    assert_eq!((is(&skipped, Todo::Check), is(&skipped, Todo::Summarize)), (Some(Is::Skipped), Some(Is::Open)), "not everything can be skipped");
+    let told = State { check: "", offers: 0, has_summary: true, pages: Pages::Waiting(2), ..skipped };
+    assert_eq!(open(&told), [Todo::Approve, Todo::Pages]);
+    assert_eq!(is(&told, Todo::Check), Some(Is::Done), "it was skipped, but nothing is left");
+    assert!(open(&State { approved: true, pages: Pages::Done, ..told }).is_empty());
+}

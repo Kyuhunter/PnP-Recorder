@@ -23,6 +23,8 @@ pub enum Step {
 }
 
 impl After {
+    pub const ALL: Self = Self { transcribe: true, summarize: true, pages: true };
+
     /// What is left to do. The files of a session tell what is done, so this also
     /// works after the app was closed in between.
     pub fn next(&self, session: &Session, has_notes: bool) -> Option<Step> {
@@ -37,6 +39,6 @@ impl After {
             return Some(Step::Summarize);
         }
         let possible = self.pages && has_notes && session.campaign.is_some();
-        (possible && pages::load(&session.folder).is_none()).then_some(Step::Pages)
+        (possible && !session.pages_done && pages::load(&session.folder).is_none()).then_some(Step::Pages)
     }
 }

@@ -10,6 +10,8 @@ import { ImportDialog, ImportItem } from "import.slint";
 import { AskPage, MessageItem } from "ask.slint";
 import { CorrectDialog, MoveDialog } from "correct.slint";
 import { RecapDialog } from "recap.slint";
+import { StepItem, StepsView } from "steps.slint";
+export { StepItem }
 import { HitItem, SearchPage } from "search.slint";
 export { HitItem }
 import { NameItem, NamesDialog } from "names.slint";
@@ -213,6 +215,15 @@ export component AppWindow inherits Window {
     in property <string> transcript-check;
     callback open-check;
     in property <bool> transcript-opinion;
+    in property <[StepItem]> steps;
+    in property <string> steps-progress;
+    in property <string> steps-working;
+    in property <bool> steps-can-run;
+    callback open-steps;
+    callback do-step(int);
+    callback skip-step(int);
+    callback ask-auto;
+    callback cancel-auto;
     callback open-opinion;
     in-out property <int> transcript-show: -1;
     in property <bool> correct-compared;
@@ -1281,6 +1292,7 @@ export component AppWindow inherits Window {
                             preferred-width: 0px;
                             spacing: 6px;
                             HorizontalLayout {
+                                Tab { text: "Steps"; gap: 10px; current: root.panel == 4; clicked => { root.panel = 4; root.open-steps(); } }
                                 Tab { text: root.offers.length > 0 ? "Notes (" + root.offers.length + ")" : "Notes"; gap: 10px; current: root.panel == 0; clicked => { root.panel = 0; } }
                                 Tab { text: "Transcript"; gap: 10px; current: root.panel == 1; clicked => { root.panel = 1; } }
                                 Tab { text: "Summary"; gap: 10px; current: root.panel == 2; clicked => { root.panel = 2; } }
@@ -1368,6 +1380,18 @@ export component AppWindow inherits Window {
                                     : "No summary yet. Make a transcript first, or write one yourself.";
                                 wrap: word-wrap;
                                 edited(text) => { root.summary-edited(text); }
+                            }
+                            if root.panel == 4: StepsView {
+                                vertical-stretch: 1;
+                                steps: root.steps;
+                                progress: root.steps-progress;
+                                working: root.steps-working;
+                                can-run: root.steps-can-run;
+                                do(i) => { root.do-step(i); }
+                                skip(i) => { root.skip-step(i); }
+                                run => { root.ask-auto(); }
+                                cancel => { root.cancel-auto(); }
+                                settings => { root.open-settings(); }
                             }
                             if root.panel == 3: StatisticsView {
                                 vertical-stretch: 1;

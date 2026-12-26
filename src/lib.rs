@@ -31,6 +31,7 @@ pub mod session;
 pub mod settings;
 pub mod spelling;
 pub mod statistics;
+pub mod steps;
 pub mod summary;
 pub mod threads;
 pub mod transcript;

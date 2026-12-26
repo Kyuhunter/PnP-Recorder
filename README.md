@@ -335,6 +335,16 @@ else uses it before.
 and summaries, whether new audio is encrypted, and when it's deleted. Only the one who used it sees the reply. It costs
 nothing and involves no model. Addresses you entered under **Other…** are only called "another service".
 
+## Checklist and auto mode
+
+![The steps after a session](docs/images/steps.png)
+
+**Steps** on the Review tab shows what there is to do after a session, what is done, and what comes next: enter who played whom,
+transcribe, check, summarise, approve and update your pages. Most steps can be skipped.
+
+**Auto mode…** does everything that needs no decision: it transcribes, summarises and looks for news about your pages. In the
+settings, it can start after every recording. Nothing is approved, posted or added to your pages before you have looked at it.
+
 ## Checking a transcript
 
 ![Checking an uncertain passage](docs/images/passage.png)

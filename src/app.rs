@@ -30,6 +30,7 @@ use crate::ask::{self, Exchange, Question};
 use crate::remote::{Now, Reply, Server, Wish};
 use crate::service_key;
 use crate::after::{After, Step};
+use crate::steps::{self, Todo};
 use crate::pages::Thread;
 use crate::{backup, check, costs, discord, guard, import, notes, npcs, recap, settings, spelling, statistics, threads, turns};
 use crate::watch::{self, State, Watch};
@@ -106,6 +107,8 @@ enum Dialog {
     Replace(PathBuf),
     /// Ask the accurate model about uncertain passages.
     Opinion,
+    /// Do all steps for this session that need no decision.
+    Auto(PathBuf),
     Export(Export),
     Convert(Conversion),
     /// Waiting for a key, and what to do then.
@@ -201,6 +204,9 @@ pub struct App {
     asked: BTreeMap<String, Vec<(Exchange, String)>>,
     /// The line of the transcript that is being corrected.
     correcting: Option<usize>,
+    /// When to look again how far the session is.
+    steps_due: Instant,
+    steps: Vec<steps::Item>,
     /// When to search, so that not every letter counts, and where the results come from.
     search_due: Option<Instant>,
     searching: Option<Receiver<search::Found>>,
@@ -320,6 +326,8 @@ impl App {
             recapping: None,
             watch: Watch::default(),
             correcting: None,
+            steps_due: Instant::now(),
+            steps: Vec::new(),
             search_due: None,
             searching: None,
             hits: Vec::new(),
@@ -529,6 +537,10 @@ impl App {
     }
 
     /// The folder of the session that is shown.
+    pub fn current_index(&self) -> usize {
+        self.current.unwrap_or(0)
+    }
+
     pub fn current_folder(&self) -> Option<PathBuf> {
         Some(self.sessions.get(self.current?)?.folder.clone())
     }
@@ -2611,12 +2623,16 @@ impl App {
         self.window().set_pages_asking(false);
         let (Some((from, pages)), Some(root)) = (self.pages.take(), &self.settings.notes) else { return };
         let chosen: Vec<_> = pages.into_iter().filter(|page| page.1).map(|page| page.0).collect();
+        let decided = if let From::Session(folder) = &from { Some(folder.clone()) } else { None };
         let result = match from {
             From::Session(folder) => Session::load(&folder).and_then(|session| pages::add(root, &session, &chosen))
                 .inspect(|_| pages::forget(&folder)),
             From::Old(campaign) => Sorted { campaign, pages: chosen }.add(root).inspect(|_| Sorted::forget()),
         };
         self.show_sorting();
+        if let (Some(folder), true) = (decided, result.is_ok()) {
+            self.change_session(&folder, |session| session.pages_done = true);
+        }
         match result {
             Ok(added) => self.message("Notes updated", &format!("Saved {}.", count(added, "change", "changes"))),
             Err(error) => self.message("Can't write to your notes", &error.to_string()),
@@ -3016,6 +3032,135 @@ impl App {
         }
     }
 
+    // -- checklist ---------------------------------------------------------
+
+    /// Show how far the session is, as long as anyone can see it.
+    pub fn show_steps(&mut self) {
+        self.steps_due = Instant::now() + Duration::from_millis(500);
+        let window = self.window();
+        let Some(session) = self.current.and_then(|i| self.sessions.get(i)).filter(|_| window.get_tab() == 1 && window.get_panel() == 4)
+            else { return };
+        let (has_notes, folder) = (self.settings.notes.is_some(), session.folder.clone());
+        let check = window.get_transcript_check();
+        let (has_transcript, has_lines) = (!window.get_transcript_model().is_empty() || !self.lines.is_empty(), !self.lines.is_empty());
+        let pages = match pages::load(&folder) {
+            _ if !has_notes || session.campaign.is_none() => steps::Pages::None,
+            Some(pages) if !pages.is_empty() => steps::Pages::Waiting(pages.len()),
+            None if !session.pages_done => steps::Pages::Open,
+            _ => steps::Pages::Done,
+        };
+        self.steps = steps::list(&steps::State { has_roles: session.has_roles(), audio_gone: cleanup::is_gone(session), has_transcript, has_lines,
+            check: check.trim_end_matches(" to check"), offers: session.offers.len(), has_summary: !window.get_summary().trim().is_empty(),
+            approved: session.is_approved() && session.are_notes_approved(), posts: self.post_channel(session).is_some(), pages,
+            skipped: &session.skipped });
+        let next = self.steps.iter().position(|step| step.is == steps::Is::Open);
+        let done = self.steps.iter().filter(|step| matches!(step.is, steps::Is::Done | steps::Is::Skipped)).count();
+        let items: Vec<_> = self.steps.iter().enumerate().map(|(i, step)| StepItem { title: step.title.into(), details: step.details.as_str().into(),
+            is: step.is as i32, action: step.action.into(), can_skip: step.can_skip, next: next == Some(i) }).collect();
+        if !window.get_steps().iter().eq(items.iter().cloned()) {
+            window.set_steps(ModelRc::new(VecModel::from(items)));
+        }
+        window.set_steps_progress(if done == self.steps.len() { "Everything is done".into() } else { format!("{done} of {} done", self.steps.len()) }.into());
+        let working = if !self.is_unfinished(&folder) { SharedString::new() }
+            else if self.recording.is_some() { "Goes on after the recording".into() }
+            else if self.job.as_ref().is_some_and(|job| job.session == folder) {
+                let text = window.get_transcribing();
+                if text.is_empty() { window.get_summarizing() } else { text }
+            } else { "Waiting…".into() };
+        window.set_steps_working(working);
+        window.set_steps_can_run(match After::ALL.next(session, has_notes) {
+            Some(Step::Transcribe) => !cleanup::is_gone(session),
+            step => step.is_some(),
+        });
+    }
+
+    pub fn do_step(&mut self, index: usize) {
+        let window = self.window();
+        match self.steps.get(index).map(|step| step.todo) {
+            Some(Todo::Transcribe) => self.open_transcribe(),
+            Some(Todo::Check) => self.open_check(),
+            Some(Todo::Offers) => window.set_panel(0),
+            Some(Todo::Summarize) => self.open_summary(),
+            Some(Todo::Approve) => window.set_panel(2),
+            Some(Todo::Pages) => self.open_pages(),
+            Some(Todo::Characters) | None => {}
+        }
+    }
+
+    /// Skip a step, or take that back.
+    pub fn skip_step(&mut self, index: usize) {
+        self.save_now();
+        let (Some(todo), Some(folder)) = (self.steps.get(index).map(|step| step.todo), self.current_folder()) else { return };
+        self.change_session(&folder, |session| {
+            let count = session.skipped.len();
+            session.skipped.retain(|skipped| *skipped != todo);
+            if session.skipped.len() == count {
+                session.skipped.push(todo);
+            }
+        });
+        self.show_steps();
+    }
+
+    /// Ask whether to do everything that needs no decision.
+    pub fn ask_auto(&mut self) {
+        self.save_now();
+        let Some(session) = self.current.and_then(|i| self.sessions.get(i)) else { return };
+        let Some(first) = After::ALL.next(session, self.settings.notes.is_some()) else { return };
+        let folder = session.folder.clone();
+        let mut parts = Vec::new();
+        if first == Step::Transcribe {
+            let choices = &self.settings.transcribe;
+            if let Err(error) = self.settings.privacy.check_engine(&choices.engine()) {
+                return self.message(FORBIDDEN, &error);
+            }
+            parts.push(if choices.online {
+                if choices.online_model.is_empty() || transcript::allowed_host(&choices.url).is_none() {
+                    return self.message("Please check the service", "Online transcription needs a service and a model. Choose them in the settings.");
+                }
+                let name = SERVICES.iter().find(|s| s.1 == choices.url).map_or(&*choices.url, |s| s.0);
+                format!("• Transcribe it. {name} gets everyone's voices.")
+            } else { "• Transcribe it on this computer.".into() });
+        }
+        let choices = &self.settings.summary;
+        if choices.model.is_empty() || transcript::allowed_host(&choices.url).is_none() {
+            return self.message("Please check the service", "Summaries need a service and a model. Choose them in the settings.");
+        }
+        if let Err(error) = self.settings.privacy.check(&choices.url, &choices.model) {
+            return self.message(FORBIDDEN, &error);
+        }
+        let name = summary::SERVICES.iter().find(|s| s.1 == choices.url).map_or(&*choices.url, |s| s.0);
+        if first != Step::Pages {
+            parts.push(format!("• Summarise it with {name}."));
+        }
+        if self.settings.notes.is_some() && session.campaign.is_some() {
+            parts.push(format!("• Look for news about your pages and open threads with {name}."));
+        }
+        let text = format!("The app will now, one after another:\n{}\n\n{name} gets the transcript, your notes and what you entered about the \
+            campaign{}. Nothing is approved, posted or added to your pages before you have looked at it.", parts.join("\n"),
+            if choices.url.starts_with("http://") { "" } else { ", and may charge for it" });
+        self.ask("Start auto mode?", &text, "Start", Dialog::Auto(folder));
+    }
+
+    fn start_auto(&mut self, folder: PathBuf) {
+        for list in [&mut self.settings.unfinished, &mut self.settings.auto] {
+            if !list.contains(&folder) {
+                list.push(folder.clone());
+            }
+        }
+        self.last_step = None; // it may have been cancelled before
+        self.save_settings();
+        self.show_steps();
+    }
+
+    pub fn cancel_auto(&mut self) {
+        let Some(folder) = self.current_folder() else { return };
+        if self.job.as_ref().is_some_and(|job| job.session == folder) {
+            self.cancel_job();
+        }
+        self.finished(&folder);
+        self.show_steps();
+    }
+
     // -- search -----------------------------------------------------------
 
     pub fn search_edited(&mut self) {
@@ -3331,6 +3476,10 @@ impl App {
             return;
         }
         self.save_now(); // the transcription reads which tracks are muted
+        if let Some(session) = self.session() {
+            session.skipped.retain(|todo| *todo != Todo::Check); // there will be other things to check
+            let _ = session.save(); // not important
+        }
         let Some(session) = self.current.and_then(|i| self.sessions.get(i)) else { return };
         match Job::start(&self.transcribe_request(session)) {
             Ok(job) => {
@@ -3737,7 +3886,8 @@ impl App {
         }
         let Some(folder) = self.settings.unfinished.first().cloned() else { return };
         let Ok(session) = Session::load(&folder) else { return self.finished(&folder) };
-        let Some(step) = self.settings.after.next(&session, self.settings.notes.is_some()) else {
+        let after = if self.settings.auto.contains(&folder) { After::ALL } else { self.settings.after };
+        let Some(step) = after.next(&session, self.settings.notes.is_some()) else {
             self.finished(&folder);
             let mut parts = vec!["transcript"];
             parts.extend((!summary::load(&folder).trim().is_empty()).then_some("summary"));
@@ -3791,6 +3941,7 @@ impl App {
     fn finished(&mut self, folder: &Path) {
         if self.is_unfinished(folder) {
             self.settings.unfinished.retain(|f| f != folder);
+            self.settings.auto.retain(|f| f != folder);
             self.save_settings();
         }
     }
@@ -3855,6 +4006,7 @@ impl App {
                 self.sort_next();
             }
             Dialog::Quit if confirmed => self.quit(),
+            Dialog::Auto(folder) if confirmed => self.start_auto(folder),
             Dialog::Opinion if confirmed => self.start_opinion(),
             Dialog::Trash if confirmed => self.move_to_trash(),
             Dialog::Replace(path) if confirmed => self.export_to(&path),
@@ -4453,6 +4605,9 @@ impl App {
         self.follow_recap();
         self.follow_sorting();
         self.follow_search();
+        if Instant::now() >= self.steps_due {
+            self.show_steps();
+        }
         self.follow_keys();
         self.show_sources();
         self.follow_check();
@@ -4669,6 +4824,11 @@ fn connect(window: &AppWindow, app: &Shared) {
     on!(on_open_recap, |app, preparing| app.open_recap(if preparing { Look::Preparation } else { Look::Recap }));
     on!(on_open_story, |app| app.open_recap(Look::Story));
     on!(on_open_check, |app| app.open_check());
+    on!(on_open_steps, |app| app.show_steps());
+    on!(on_do_step, |app, index| app.do_step(index as usize));
+    on!(on_skip_step, |app, index| app.skip_step(index as usize));
+    on!(on_ask_auto, |app| app.ask_auto());
+    on!(on_cancel_auto, |app| app.cancel_auto());
     on!(on_open_opinion, |app| app.open_opinion());
     on!(on_search_edited, |app| app.search_edited());
     on!(on_open_hit, |app, index| app.open_hit(index as usize));

@@ -1,0 +1,80 @@
+import { Button, Palette, ScrollView } from "std-widgets.slint";
+
+// `is`: 0 open, 1 done, 2 skipped, 3 not possible yet
+export struct StepItem { title: string, details: string, is: int, action: string, can-skip: bool, next: bool }
+
+// What there is to do after a session.
+export component StepsView inherits VerticalLayout {
+    in property <[StepItem]> steps;
+    in property <string> progress;
+    in property <bool> can-run; // there is something that needs no decision
+    in property <string> working; // what is being done by itself
+    callback do(int);
+    callback skip(int);
+    callback run;
+    callback cancel;
+    callback settings;
+    spacing: 6px;
+    HorizontalLayout {
+        vertical-stretch: 0;
+        spacing: 8px;
+        Text {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            text: root.working != "" ? root.working : root.progress;
+            color: Palette.foreground;
+            font-weight: 700;
+            overflow: elide;
+            vertical-alignment: center;
+        }
+        if root.working != "": Button { text: "Cancel"; clicked => { root.cancel(); } }
+        if root.working == "" && root.can-run: Button { text: "Auto mode…"; primary: true; clicked => { root.run(); } }
+        Button { text: "After every recording…"; clicked => { root.settings(); } }
+    }
+    ScrollView {
+        vertical-stretch: 1;
+        VerticalLayout {
+            alignment: start;
+            padding-right: 14px;
+            spacing: 2px;
+            for step[i] in root.steps: HorizontalLayout {
+                height: 34px;
+                spacing: 8px;
+                Text {
+                    width: 18px;
+                    text: step.is == 1 ? "✓" : step.is == 2 ? "–" : "○";
+                    color: step.is == 1 ? #2f9e78 : Palette.foreground;
+                    opacity: step.is == 1 || step.next ? 1 : 0.5;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    accessible-label: step.is == 1 ? "Done" : step.is == 2 ? "Skipped" : "To do";
+                }
+                Text {
+                    text: step.title;
+                    color: Palette.foreground;
+                    opacity: step.is == 0 ? 1 : 0.6;
+                    font-weight: step.next ? 700 : 400;
+                    vertical-alignment: center;
+                }
+                Text {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    text: step.details;
+                    color: Palette.foreground;
+                    opacity: 0.6;
+                    font-size: 11px;
+                    overflow: elide;
+                    vertical-alignment: center;
+                }
+                if step.can-skip: Button { text: step.is == 2 ? "Undo" : "Skip"; clicked => { root.skip(i); } }
+                if step.action != "": Button {
+                    text: step.action;
+                    primary: step.next && root.working == "" && !root.can-run;
+                    enabled: root.working == "";
+                    clicked => { root.do(i); }
+                }
+            }
+        }
+    }
+}

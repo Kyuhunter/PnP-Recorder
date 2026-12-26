@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use pnp_recorder::app::{App, AppWindow, HitItem, ImportItem, LineItem, LookupWindow, MessageItem, NoteWindow, NameItem, PageItem, SourceItem};
+use pnp_recorder::app::{App, AppWindow, HitItem, ImportItem, LineItem, LookupWindow, MessageItem, NoteWindow, NameItem, PageItem, SourceItem, StepItem};
 use pnp_recorder::capture::to_half;
 use pnp_recorder::session::{Campaign, Marker, Session, Track, discord_identity};
 use pnp_recorder::summary::{self, About};
@@ -227,6 +227,20 @@ fn main() {
         ui.set_panel(0);
         shot("offers");
         ui.set_offers(list(Vec::new()));
+        ui.set_panel(4);
+        let step = |title: &str, details: &str, is, action: &str, can_skip, next| StepItem { title: title.into(), details: details.into(), is,
+            action: action.into(), can_skip, next };
+        ui.set_steps(list(vec![
+            step("Enter who played whom", "", 1, "", false, false),
+            step("Transcribe", "", 1, "", false, false),
+            step("Check the transcript", "3 names and 9 uncertain passages", 0, "Check…", true, true),
+            step("Summarise", "", 0, "Summarise…", false, false),
+            step("Approve the summary and notes", "Needs a summary", 3, "", false, false),
+            step("Update your pages", "Needs a summary", 3, "", false, false),
+        ]));
+        ui.set_steps_progress("2 of 6 done".into());
+        ui.set_steps_can_run(true);
+        shot("steps");
         ui.set_panel(3);
         ui.invoke_open_statistics();
         shot("statistics");

@@ -8,6 +8,7 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 
 use crate::capture::Capture;
+use crate::steps::Todo;
 use crate::flac::BLOCKS_PER_SEC;
 use crate::notes;
 use crate::pipewire::{Kind, Source};
@@ -126,6 +127,12 @@ pub struct Session {
     /// Notes from players that nobody has approved yet. Nothing else uses them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub offers: Vec<Offer>,
+    /// Steps of the checklist that aren't wanted here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<Todo>,
+    /// Whether someone has decided on the suggestions for pages.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pages_done: bool,
 }
 
 /// A note that a player sent in Discord.
@@ -160,7 +167,7 @@ impl Session {
             None => local_time("Session %d %b %Y"),
         };
         let session = Self { folder, title, campaign, created: days_ago(0), recorder: String::new(), approved: String::new(), approved_notes: String::new(), posted: String::new(), to_post: false,
-            keep_audio: false, noted: false, duration: None, notes: String::new(), tracks: Vec::new(), markers: Vec::new(), offers: Vec::new() };
+            keep_audio: false, noted: false, duration: None, notes: String::new(), tracks: Vec::new(), markers: Vec::new(), offers: Vec::new(), skipped: Vec::new(), pages_done: false };
         session.save()?;
         Ok(session)
     }
