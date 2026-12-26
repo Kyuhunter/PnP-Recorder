@@ -165,3 +165,31 @@ fn a_recap_knows_whose_it_is() {
     assert!(asked.starts_with("A B / Thorin: "), "{asked}");
     fs::remove_dir_all(library).unwrap();
 }
+
+#[test]
+fn players_can_check_where_everything_goes() {
+    use pnp_recorder::settings::Settings;
+    let read = |json: &str| Settings::read(json.as_bytes()).unwrap();
+    let mistral = r#""summary": {"url": "https://api.mistral.ai/v1", "model": "mistral-5-flash"}"#;
+
+    let text = players::privacy(&read(&format!(r#"{{{mistral}}}"#)), None);
+    assert!(text.contains("Privacy level: Worldwide") && text.contains("**Recording:** not running"), "{text}");
+    assert!(text.contains("**Transcripts are made by:** the game master's computer\n"), "{text}");
+    assert!(text.contains("answers are made by:** Mistral, in the EU. Gets text, but no audio"), "{text}");
+    assert!(text.contains("not encrypted") && text.contains("kept until the game master deletes it"), "{text}");
+
+    // A service that isn't allowed gets nothing.
+    let text = players::privacy(&read(&format!(r#"{{"privacy": "germany", {mistral}, "encryption": {{"on": true, "key": "SECRET", "store": "system"}},
+        "cleanup": {{"mode": "sessions", "days": 30, "sessions": 3, "wait": true}}}}"#)), Some(false));
+    assert!(text.contains("may only run in Germany") && text.contains("**running**") && !text.contains("Mistral"), "{text}");
+    assert!(text.contains("answers are made by:** nobody at the moment"), "{text}");
+    assert!(text.contains(" encrypted on") && !text.contains("not encrypted") && !text.contains("SECRET"), "{text}");
+    assert!(text.contains("latest 3 sessions") && text.contains("not before there is a transcript"), "{text}");
+
+    // Own addresses are not told, and voices are mentioned when they leave.
+    let text = players::privacy(&read(r#"{"transcribe": {"online": true, "local_model": "", "url": "https://secret.example.com/v1",
+        "online_model": "whisper", "language": "de"}}"#), Some(true));
+    assert!(text.contains("another service, possibly outside the EU. It gets everyone's voices") && !text.contains("example"), "{text}");
+    assert!(text.contains("paused, nothing is being recorded"), "{text}");
+    assert_eq!(parts(&message(&text)).len(), 1, "fits into one message");
+}

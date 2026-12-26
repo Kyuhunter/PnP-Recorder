@@ -94,6 +94,10 @@ posts = [o for o in chat if o["order"] == "post"]
 assert len(posts) == 1 and posts[0]["channel"] == 2**60 + 5 and posts[0]["text"].endswith("\n\nThey met Strahd."), posts
 assert posts[0]["text"].startswith("## Curse of Strahd #77 - "), posts
 answers = {o["id"]: o["text"] for o in chat if o["order"] == "answer"}
+status = answers.pop("p1")
+assert "Privacy level: Worldwide" in status and "Recording:** **running**" in status, status
+assert "Groq, possibly outside the EU. It gets everyone's voices" in status and "by:** Claude, possibly outside the EU" in status, status
+assert "encrypted on" in status and "latest session of a campaign" in status, status
 assert answers == {"s1": posts[0]["text"], "s2": "No campaign uses this channel.", "q1": "> Who is Strahd?\nA vampire.",
     "r1": "> Recap for Ben\nA vampire.", "q2": "> And more?\nSorry, there is no answer right now."}, answers
 assert sessions[0]["posted"] == sessions[0]["approved"] != "" and "approved" not in sessions[1], sessions

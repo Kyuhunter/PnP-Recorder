@@ -6,10 +6,13 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::bot::Link;
+use crate::cleanup::{Mode, Rule};
 use crate::discord::{Order, Report, TextChannel, message};
+use crate::privacy::{Level, place};
 use crate::session::{OWN, Session, discord_identity};
+use crate::settings::Settings;
 use crate::summary;
-use crate::transcript::Job;
+use crate::transcript::{self, Engine, Job, allowed_host};
 
 /// How many questions may wait.
 pub const QUEUE: usize = 5;
@@ -136,4 +139,60 @@ pub fn summary(library: &Path, campaign: &str, number: Option<u32>) -> String {
         (None, Some(number)) => format!("There is no approved summary of session {number}."),
         (None, None) => "There is no approved summary yet.".into(),
     }
+}
+
+/// Who works with an engine, as players should know it. Addresses that people entered themselves may be
+/// private, so they aren't told. None if it isn't set up or allowed, so that nothing is sent.
+fn who(engine: &Engine, level: Level) -> Option<String> {
+    let Engine::Online { url, model } = engine else { return Some("the game master's computer".into()) };
+    if model.is_empty() || allowed_host(url).is_none() || !level.allows(url, model) {
+        return None;
+    }
+    let name = transcript::SERVICES.iter().chain(&summary::SERVICES).find(|s| s.1 == url).map_or("another service", |s| s.0);
+    Some(match place(url, model) {
+        Level::Local => "the game master's computer".into(),
+        Level::Germany => format!("{name}, in Germany"),
+        Level::Eu => format!("{name}, in the EU"),
+        Level::World => format!("{name}, possibly outside the EU"),
+    })
+}
+
+/// The reply to /privacy: where everything goes with the current settings. `paused` is None if nothing is recorded.
+pub fn privacy(settings: &Settings, paused: Option<bool>) -> String {
+    let level = settings.privacy;
+    let recording = match paused {
+        None => "not running",
+        Some(true) => "paused, nothing is being recorded",
+        Some(false) => "**running**",
+    };
+    let models = match level {
+        Level::World => "may run anywhere in the world",
+        Level::Eu => "may only run in the EU",
+        Level::Germany => "may only run in Germany",
+        Level::Local => "may only run on the game master's computer",
+    };
+    let nobody = || "nobody at the moment, because no allowed service is set up".to_owned();
+    let speech = settings.transcribe.engine();
+    let hears = matches!(&speech, Engine::Online { url, model } if place(url, model) != Level::Local);
+    let transcripts = who(&speech, level).map_or_else(nobody, |who| if hears { format!("{who}. It gets everyone's voices") } else { who });
+    let texts = who(&settings.summary.engine(), level).map_or_else(nobody, |who| who + ". Gets text, but no audio");
+    let Rule { mode, days, sessions, wait } = settings.cleanup;
+    let mut kept = match mode {
+        Mode::Never => "kept until the game master deletes it".to_owned(),
+        Mode::Days => format!("moved to the trash after {}", if days <= 1 { "a day".into() } else { format!("{days} days") }),
+        Mode::Sessions => format!("only kept for the latest {} of a campaign, then moved to the trash",
+            if sessions <= 1 { "session".into() } else { format!("{sessions} sessions") }),
+    };
+    if mode != Mode::Never {
+        kept += if wait { ", but not before there is a transcript. Single sessions can be exempt" } else { ". Single sessions can be exempt" };
+    }
+    let encrypted = if settings.encryption.on { "encrypted on the game master's computer" } else { "not encrypted on the game master's computer" };
+    format!("**Privacy level: {}**\nLanguage and speech models {models}.\n\n\
+        - **Recording:** {recording}\n\
+        - **Transcripts are made by:** {transcripts}\n\
+        - **Summaries and answers are made by:** {texts}\n\
+        - **New audio:** {encrypted}, {kept}\n\
+        - **Discord:** calls, commands and posted summaries always go through Discord's servers\n\n\
+        This is how the app is set up right now. Earlier sessions may have been handled differently, and services are placed by what \
+        they say themselves.", level.name())
 }

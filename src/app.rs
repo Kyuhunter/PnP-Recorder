@@ -2124,6 +2124,10 @@ impl App {
                     let text = campaign.map_or("No campaign uses this channel.".into(), |c| players::summary(&self.library, c, number));
                     self.chat.answer(id, &text);
                 }
+                discord::Report::Privacy { id, .. } => {
+                    let paused = self.recording.as_ref().map(|recording| recording.paused.is_some());
+                    self.chat.answer(id, &players::privacy(&self.settings, paused));
+                }
                 discord::Report::Posted { session, error } if error.is_empty() =>
                     self.change_session(&session, |session| session.posted = session.approved.clone()),
                 discord::Report::Posted { error, .. } => {

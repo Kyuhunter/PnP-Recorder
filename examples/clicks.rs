@@ -343,7 +343,7 @@ fn main() {
                 shot("models-top");
                 send(WindowEvent::PointerScrolled { position: slint::LogicalPosition::new(900.0, 400.0), delta_x: 0.0, delta_y: -913.0 });
                 shot("models");
-                click(400.0, 439.0); // one of them
+                click(400.0, 455.0); // one of them
                 assert!(ui.get_online_model().starts_with("whisper-"), "{}", ui.get_online_model());
                 shot("model-chosen");
                 assert!(ui.get_chat_status().is_empty());

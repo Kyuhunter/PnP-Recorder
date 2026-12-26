@@ -54,7 +54,7 @@ Written in Rust and light on memory: about 25 MB while recording two sources.
 - Import old notes, and let a model sort them into pages if you like.
 - Ask questions about everything that happened.
 - A recap to read aloud, and a private page to prepare the next session.
-- Players can use `/summary`, `/ask` and `/recap` in Discord. They only learn what you approved or shared.
+- Players can use `/summary`, `/ask` and `/recap` in Discord. They only learn what you approved or shared. `/privacy` shows them where their voices and texts go.
 - A backup of all text in a second folder.
 
 ![Questions about a campaign](docs/images/ask.png)
@@ -140,6 +140,7 @@ automatic steps or for players in Discord. The app never switches to another ser
   addresses on this computer, and `eu.api.openai.com` for projects that OpenAI has approved for processing in the EU.
 - Ollama can pass requests on to its own servers. The app recognises such models by names that end in `cloud`, but not
   if you gave them another name.
+- Players can check the level with `/privacy` in Discord.
 - **The slider isn't about Discord.** Calls, commands and what the bot posts always go through Discord's servers.
 - It applies to what you start from then on, not to what was sent before.
 
@@ -303,6 +304,10 @@ for these questions only gets:
 It doesn't get transcripts, the description of the campaign or anything else. You can limit
 the number of questions per day, because each one costs a little. One person can ask a third
 of them.
+
+`/privacy` shows how the app is set up right now: the privacy level, whether a recording is running, who makes transcripts
+and summaries, whether new audio is encrypted, and when it's deleted. Only the one who used it sees the reply. It costs
+nothing and involves no model. Addresses you entered under **Other…** are only called "another service".
 
 ## Previously on…
 

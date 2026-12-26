@@ -81,6 +81,7 @@ fn commands_are_answered_and_summaries_posted() {
     let (request, signed, body) = sent();
     assert_eq!((request.as_str(), signed), ("PUT /applications/42/commands", true));
     assert_eq!((&body[0]["name"], &body[1]["name"], &body[2]["name"]), (&json!("ask"), &json!("recap"), &json!("summary")));
+    assert_eq!(body[3]["name"], "privacy");
 
     // Not in every channel.
     orders.send(Order::Listen { channels: vec![10] }).unwrap();
@@ -96,6 +97,10 @@ fn commands_are_answered_and_summaries_posted() {
     orders.send(Order::Answer { id, text: "You fought.".into() }).unwrap();
     let (request, _, body) = sent();
     assert_eq!((request.as_str(), &body["flags"]), ("PATCH /webhooks/42/t69/messages/@original", &json!(68)));
+
+    events.send(command("68", "10", "privacy", Value::Null)).unwrap();
+    assert_eq!(sent().2, json!({"type": 5, "data": {"flags": 64}}), "only they see it");
+    assert_eq!(next(), Report::Privacy { id: "68".into(), channel: 10 });
 
     events.send(command("71", "10", "ask", json!([{"name": "question", "value": "Who is @everyone?"}]))).unwrap();
     assert_eq!(sent().2, json!({"type": 5}));

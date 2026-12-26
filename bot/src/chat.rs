@@ -73,6 +73,9 @@ fn commands() -> Value {
             "options": [{"type": 4, "name": "session", "min_value": 1,
                 "description": "Its number, or nothing for the latest one",
                 "description_localizations": {"de": "Ihre Nummer, oder nichts für die neueste"}}]},
+        {"name": "privacy", "type": 1, "contexts": [0], "integration_types": [0],
+            "description": "Where recordings, transcripts and summaries go right now. Only you see it",
+            "description_localizations": {"de": "Wohin Aufnahmen, Transkripte und Zusammenfassungen gerade gehen. Nur du siehst es"}},
     ])
 }
 
@@ -178,9 +181,10 @@ pub fn run(config: &Config, api: &str, orders: &Receiver<Order>, reports: &Sende
                 let member = &data["member"];
                 let user = id(&member["user"]["id"]).unwrap_or(0);
                 let name = [&member["nick"], &member["user"]["global_name"], &member["user"]["username"]].iter().find_map(|n| n.as_str()).unwrap_or("");
-                let private = data["data"]["name"] == "recap";
+                let private = data["data"]["name"] == "recap" || data["data"]["name"] == "privacy";
                 let report = match data["data"]["name"].as_str() {
                     Some("recap") => Report::Recap { id: key.into(), user, name: name.into(), channel, character: option.as_str().unwrap_or_default().into() },
+                    Some("privacy") => Report::Privacy { id: key.into(), channel },
                     Some("ask") => Report::Question { id: key.into(), user, channel, text: option.as_str().unwrap_or_default().into() },
                     Some("summary") => Report::Summary { id: key.into(), channel, number: option.as_u64().and_then(|n| n.try_into().ok()) },
                     _ => continue,
