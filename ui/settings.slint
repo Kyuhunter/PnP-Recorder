@@ -166,6 +166,11 @@ export component SettingsPage inherits ScrollView {
     in-out property <int> privacy;
     in-out property <string> recorder;
     callback recorder-edited(string);
+    in-out property <bool> announce;
+    callback announce-toggled(bool);
+    in property <[string]> accounts;
+    in-out property <int> account;
+    callback account-selected(int);
     in property <string> privacy-hint;
     callback privacy-moved(int);
     in property <string> service-problem;
@@ -319,11 +324,26 @@ export component SettingsPage inherits ScrollView {
                     Value { text: root.bot; }
                     Button { text: "Set up…"; enabled: !root.recording; clicked => { root.open-bot(); } }
                 }
+                Setting {
+                    name: "Your account";
+                    ComboBox {
+                        width: 260px;
+                        enabled: !root.recording;
+                        model: root.accounts;
+                        current-index <=> root.account;
+                        selected => { root.account-selected(self.current-index); }
+                    }
+                    Value { text: "Not there? Join a voice channel while the bot is chosen."; opacity: 0.7; }
+                }
 
                 Setting {
                     name: "In the chat";
                     CheckBox { text: "Take commands and post summaries"; checked <=> root.chat-on; toggled => { root.chat-toggled(self.checked); } }
                     Value { text: root.chat-status; opacity: 0.7; }
+                }
+                if root.chat-on: Setting {
+                    name: "";
+                    CheckBox { text: "Tell players when a recording starts and stops"; checked <=> root.announce; toggled => { root.announce-toggled(self.checked); } }
                 }
                 if root.chat-on: Setting {
                     name: "Questions per day";

@@ -200,7 +200,7 @@ fn only_audio_that_is_due_is_deleted() {
 #[test]
 fn the_bot_never_joins_a_strangers_call() {
     use pnp_recorder::bot::{VoiceChannel, pick_channel};
-    let channel = |id, people| VoiceChannel { id, name: format!("{id}"), people };
+    let channel = |id, people| VoiceChannel { id, name: format!("{id}"), people, members: Vec::new() };
     let channels = [channel(1, 0), channel(2, 3), channel(3, 3)];
     assert_eq!(pick_channel(&channels, Some(1)), Some(0));
     assert_eq!(pick_channel(&channels, Some(9)), None); // gone, so don't guess
@@ -378,4 +378,47 @@ fn the_privacy_setting_decides_which_services_may_be_used() {
     let old = pnp_recorder::settings::Settings::read(b"{}").unwrap();
     assert_eq!(old.privacy, Level::World);
     assert!(pnp_recorder::settings::Settings::read(br#"{"privacy":"germany"}"#).unwrap().privacy == Level::Germany);
+}
+
+#[test]
+fn speaking_time_is_counted_per_person() {
+    use pnp_recorder::statistics::{campaign, speakers};
+    let library = std::env::temp_dir().join(format!("pnp-statistics-{}", std::process::id()));
+    let mut session = Session::create(&library, "A", Some(Campaign { name: "C".into(), number: 1 })).unwrap();
+    // Seconds of quiet and speech, one after the other.
+    let peaks = |times: &[usize]| times.iter().enumerate()
+        .flat_map(|(i, seconds)| std::iter::repeat_n(to_half([0.001, 0.4][i % 2]), seconds * 20)).collect::<Vec<_>>();
+    for (name, muted) in [("Ben", false), ("Ana", false), ("Ben", false), ("Copy", true), ("Cleo", false)] {
+        session.tracks.push(Track { muted, ..Track::new(name, format!("{}.flac", session.tracks.len()), name.into()) });
+    }
+    session.duration = Some(100.0);
+    let all = speakers(&session, &[peaks(&[10, 10, 40]), peaks(&[5, 30, 25]), peaks(&[5, 10, 45]), peaks(&[0, 60]), peaks(&[60])]);
+    assert!(all.iter().map(|s| (s.name.as_str(), s.track)).eq([("Ana", 1), ("Ben", 0), ("Cleo", 4)]), "{all:?}");
+    assert!((all[0].seconds - 30.0).abs() < 1.0 && (all[1].seconds - 20.0).abs() < 1.0 && all[2].seconds == 0.0, "{all:?}");
+    assert!((all.iter().map(|s| s.share).sum::<f64>() - 1.0).abs() < 1e-9 && (all[0].share - 0.6).abs() < 0.02);
+    assert_eq!(campaign([&session, &session].into_iter(), "C"), (2, 200.0));
+    assert_eq!(campaign([&session].into_iter(), ""), (0, 0.0));
+    let nobody = speakers(&session, &[]);
+    assert!(nobody.is_empty());
+    fs::remove_dir_all(library).unwrap();
+}
+
+#[test]
+fn the_sound_check_finds_bad_sources() {
+    use pnp_recorder::check::Heard;
+    use pnp_recorder::pipewire::Kind;
+    let verdict = |peaks: &[f32], kind, problem| {
+        let mut heard = Heard::default();
+        peaks.iter().for_each(|peak| heard.add(*peak));
+        heard.verdict("X", kind, problem)
+    };
+    assert_eq!(verdict(&[0.01, 0.3], Kind::Mic, ""), (true, "X: sounds good.".into()));
+    for (peaks, word) in [(&[0.0, 0.0][..], "silent"), (&[0.01, 0.02], "very quiet"), (&[0.99, 0.5, 1.0], "distorted")] {
+        let (fine, text) = verdict(peaks, Kind::Mic, "");
+        assert!(!fine && text.contains(word), "{text}");
+    }
+    assert!(verdict(&[0.99, 0.5], Kind::Mic, "").0); // once can happen
+    assert!(verdict(&[0.0], Kind::App, "").0 && verdict(&[0.02], Kind::Out, "").0);
+    assert_eq!(verdict(&[0.3], Kind::Mic, "not connected."), (false, "X: not connected.".into()));
+    assert!(verdict(&[], Kind::App, "not playing anything right now.").0);
 }

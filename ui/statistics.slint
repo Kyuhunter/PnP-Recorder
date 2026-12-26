@@ -1,0 +1,39 @@
+import { Palette, ScrollView } from "std-widgets.slint";
+
+export struct SpeakerItem { name: string, time: string, share: string, fraction: float, color: color }
+
+// Who spoke for how long.
+export component StatisticsView inherits ScrollView {
+    in property <[SpeakerItem]> speakers;
+    in property <string> summary;
+    VerticalLayout {
+        alignment: start;
+        padding: 4px;
+        padding-right: 14px;
+        spacing: 8px;
+        Text { text: root.summary; color: Palette.foreground; wrap: word-wrap; }
+        for speaker in root.speakers: HorizontalLayout {
+            height: 24px;
+            spacing: 10px;
+            Text { width: 130px; text: speaker.name; overflow: elide; color: Palette.foreground; font-weight: 600; vertical-alignment: center; }
+            Rectangle {
+                horizontal-stretch: 1;
+                Rectangle {
+                    x: 0;
+                    height: 12px;
+                    width: max(2px, parent.width * speaker.fraction);
+                    border-radius: 3px;
+                    background: speaker.color;
+                }
+            }
+            Text { width: 62px; text: speaker.time; color: Palette.foreground; horizontal-alignment: right; vertical-alignment: center; }
+            Text { width: 44px; text: speaker.share; color: Palette.foreground; horizontal-alignment: right; vertical-alignment: center; }
+        }
+        Text {
+            text: "Times are estimates from the waveforms, so loud noise and music count as speech. Muted tracks are left out. People on the same track are counted together.";
+            color: Palette.foreground;
+            opacity: 0.7;
+            wrap: word-wrap;
+        }
+    }
+}

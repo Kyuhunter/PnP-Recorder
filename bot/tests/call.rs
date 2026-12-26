@@ -756,7 +756,7 @@ fn it_works_for_the_recorder() {
     });
     let mut recorder = Recorder { orders, reports, seen: Vec::new() };
     recorder.wait(|r| matches!(r, Report::Channels { channels } if channels.len() == 1
-        && channels[0].name == "Tavern" && channels[0].id == CALL && channels[0].people == 1));
+        && channels[0].name == "Tavern" && channels[0].id == CALL && channels[0].people == 1 && channels[0].members == [(ANA, "Ana".into())]));
     events.send(("VOICE_STATE_UPDATE", voice_state(BEN, "Ben", Some(CALL)))).unwrap();
     recorder.wait(|r| matches!(r, Report::Channels { channels } if channels[0].people == 2));
 
@@ -770,7 +770,8 @@ fn it_works_for_the_recorder() {
         let key = (round == 1).then(|| Key::generate().recovery());
         let files = ["bot-01-ben", "bot-02-ana"].map(|name| format!("{name}.{}", if round == 1 { "pnpa" } else { "flac" }));
         let begin = Instant::now();
-        recorder.orders.send(Order::Record { channel: CALL, folder: session.clone(), started: clock() - elapsed, key: key.clone() }).unwrap();
+        recorder.orders.send(Order::Record { channel: CALL, folder: session.clone(), started: clock() - elapsed, key: key.clone(),
+            own: (round == 1).then_some(BEN) }).unwrap();
         let (listener, signer, friends, transition) = server.take().unwrap();
         let mut call = Call::open(listener, signer, friends);
         call.transition = transition;
@@ -812,8 +813,8 @@ fn it_works_for_the_recorder() {
         assert_eq!(recorder.seen.last(), Some(&Report::Finished { errors: Vec::new() }));
         assert!(recorder.seen.contains(&Report::Connected));
         let tracks: Vec<_> = recorder.seen.iter().filter(|r| matches!(r, Report::Track { .. })).cloned().collect();
-        assert_eq!(tracks, [Report::Track { user: BEN, name: "Ben".into(), file: files[0].clone(), own: false },
-            Report::Track { user: ANA, name: "Ana".into(), file: files[1].clone(), own: true }]);
+        assert_eq!(tracks, [Report::Track { user: BEN, name: "Ben".into(), file: files[0].clone(), own: round == 1 },
+            Report::Track { user: ANA, name: "Ana".into(), file: files[1].clone(), own: round == 0 }]);
         let loud = |i: usize| recorder.seen.iter().any(|r|
             matches!(r, Report::Levels { levels } if levels.get(i).is_some_and(|l| (0.2..0.5).contains(l))));
         assert!(loud(0) && loud(1));

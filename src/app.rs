@@ -30,7 +30,7 @@ use crate::remote::{Now, Reply, Server, Wish};
 use crate::service_key;
 use crate::after::{After, Step};
 use crate::pages::Thread;
-use crate::{backup, costs, discord, guard, import, notes, recap, settings, threads, turns};
+use crate::{backup, check, costs, discord, guard, import, notes, recap, settings, statistics, threads, turns};
 use crate::watch::{self, State, Watch};
 use crate::summary;
 use crate::vault::{self, Conversion, Encryption, Key, Store};
@@ -57,12 +57,14 @@ struct Row {
     shown_level: f32,
     /// Whether it was more than silent since the last look.
     heard: bool,
+    /// For the sound check.
+    checked: check::Heard,
 }
 
 /// Someone the bot hears.
 struct Voice {
     name: String,
-    /// The bot owner, whose voice the microphone records too.
+    /// Whoever uses the recorder, whose voice the microphone records too.
     own: bool,
     peak: f32,
     shown_level: f32,
@@ -78,6 +80,8 @@ struct BotState {
     listed: bool,
     /// Whether it was told to take part in the current recording.
     asked: bool,
+    /// Whether it is in the call.
+    connected: bool,
     /// Whether it failed during the current recording.
     failed: bool,
     players: Vec<Voice>,
@@ -207,6 +211,12 @@ pub struct App {
     remote: Option<Server>,
     /// When to remind that the recording is paused.
     remind_due: Instant,
+    /// When the sound check is over, if there is one.
+    check_until: Option<Instant>,
+    /// Where players were told about the current recording.
+    announced: Option<u64>,
+    /// The accounts to choose from in the settings, after the bot's owner.
+    accounts: Vec<(u64, String)>,
     /// When to save notes taken while recording.
     notes_due: Option<Instant>,
     /// The next copy of all text, and the one being made.
@@ -284,6 +294,9 @@ impl App {
             reminded: 0,
             remote: Server::start(),
             remind_due: Instant::now(),
+            check_until: None,
+            announced: None,
+            accounts: Vec::new(),
             notes_due: None,
             backup_due: Instant::now(),
             backup: None,
@@ -335,6 +348,8 @@ impl App {
         window.set_note_categories(list(notes::CATEGORIES.iter().map(|(name, _)| *name).collect()));
         app.show_private_categories();
         window.set_chat_on(app.settings.chat);
+        window.set_announce(!app.settings.unannounced);
+        app.show_accounts();
         let limit = app.settings.chat_limit.unwrap_or(CHAT_LIMITS[2]);
         window.set_chat_limit(CHAT_LIMITS.iter().position(|l| *l == limit).map_or(-1, |i| i as i32));
         guard::close_folder(&settings::folder());
@@ -376,7 +391,7 @@ impl App {
     fn add_row(&mut self, source: Source) {
         if !self.rows.iter().any(|row| row.source.key == source.key) {
             let index = self.rows.partition_point(|row| row.source.kind <= source.kind);
-            self.rows.insert(index, Row { source, capture: None, shown_level: 0.0, heard: false });
+            self.rows.insert(index, Row { source, capture: None, shown_level: 0.0, heard: false, checked: Default::default() });
         }
     }
 
@@ -463,6 +478,7 @@ impl App {
             };
             let peak = row.capture.as_ref().map_or(0.0, Capture::take_level);
             row.heard |= peak > watch::SILENCE;
+            row.checked.add(peak);
             row.shown_level = loudness(peak).max(row.shown_level - 0.05);
             let item = SourceItem {
                 heading: heading.into(),
@@ -688,7 +704,8 @@ impl App {
             self.bot.status = "joining the call…".into();
             link.send(&Order::Record { channel: id,
                 folder: recording.session.folder.clone(), started: clock() - recording.elapsed(),
-                key: if recording.encrypted { vault::writing_recovery() } else { None } });
+                key: if recording.encrypted { vault::writing_recovery() } else { None },
+                own: self.settings.account.as_ref().map(|account| account.0) });
             if recording.paused.is_some() {
                 link.send(&Order::Pause { elapsed: recording.elapsed() });
             }
@@ -704,11 +721,12 @@ impl App {
                 self.bot.chosen = false;
                 (self.bot.channels, self.bot.listed) = (channels, true);
                 self.show_bot_channels();
+                self.show_accounts();
                 if self.recording.is_some() && !self.bot.asked && self.bot_channel().is_none() {
                     self.bot_failed("The voice channel is not available.");
                 }
             }
-            Report::Connected => self.bot.status = "in the call".into(),
+            Report::Connected => (self.bot.status, self.bot.connected) = ("in the call".into(), true),
             Report::Track { user, name, file, own } => {
                 let mut shown = name.clone();
                 let mic = self.rows.iter().any(|row| row.capture.is_some() && row.source.kind == Kind::Mic);
@@ -768,6 +786,7 @@ impl App {
 
     fn bot_failed(&mut self, text: &str) {
         self.bot.status = "not recording".into();
+        self.bot.connected = false;
         if !self.bot.failed {
             self.bot.failed = true;
             self.warn("The Discord bot stopped recording", text);
@@ -1132,8 +1151,11 @@ impl App {
                     self.cancel_transcribe(); // goes on from there after this recording
                     self.last_step = None;
                 }
+                self.check_until = None;
+                self.window().set_check_left(0);
                 self.reported.clear();
                 self.watch = Watch::default();
+                self.bot.connected = false;
                 (self.bot.asked, self.bot.failed) = (false, false);
                 self.bot.players.clear();
                 self.follow_bot();
@@ -1149,8 +1171,12 @@ impl App {
         let Some(recording) = self.recording.take() else { return };
         let (session, mut errors) =
             recording.stop(self.rows.iter().filter_map(|row| row.capture.as_ref()));
+        if let Some(channel) = self.announced.take() {
+            let text = players::announcement(Self::campaign_name(&session), Some(session.length()));
+            self.chat.send(&discord::Order::Announce { channel, text });
+        }
         self.bot.players.clear();
-        (self.bot.asked, self.bot.failed) = (false, false);
+        (self.bot.asked, self.bot.connected, self.bot.failed) = (false, false, false);
         if self.captures(DISCORD_KEY) { // it took over from the bot
             self.set_bot(false);
         }
@@ -1184,6 +1210,98 @@ impl App {
         self.clean_up();
         self.reload(Some(&session.folder));
         self.update_note(&session.folder, NoteMode::Update);
+    }
+
+    /// Tell players once Discord is being recorded, in the channel of the campaign.
+    fn announce(&mut self) {
+        let Some(recording) = self.recording.as_ref().filter(|_| self.announced.is_none() && !self.settings.unannounced) else { return };
+        if !self.bot.connected && !self.captures(DISCORD_KEY) {
+            return;
+        }
+        let Some(channel) = self.post_channel(&recording.session) else { return };
+        let text = players::announcement(Self::campaign_name(&recording.session), None);
+        self.announced = Some(channel);
+        if self.chat.link.is_none() {
+            return self.not_announced("The bot is not connected.");
+        }
+        self.chat.send(&discord::Order::Announce { channel, text });
+    }
+
+    fn not_announced(&mut self, text: &str) {
+        self.message("Players were not told about the recording", &format!("{text}\n\nPlease tell them yourself."));
+    }
+
+    pub fn announce_toggled(&mut self, on: bool) {
+        self.settings.unannounced = !on;
+        self.save_settings();
+    }
+
+    // -- sound check --------------------------------------------------------
+
+    /// Listen to all chosen sources for a while without recording them, or stop that.
+    pub fn check_sound(&mut self, length: Duration) {
+        if self.check_until.take().is_some() || self.recording.is_some() {
+            return self.window().set_check_left(0);
+        }
+        self.rows.iter_mut().for_each(|row| row.checked = Default::default());
+        self.check_until = Some(Instant::now() + length);
+    }
+
+    fn follow_check(&mut self) {
+        let Some(until) = self.check_until else { return };
+        let left = until.saturating_duration_since(Instant::now());
+        self.window().set_check_left(left.as_secs_f32().ceil() as i32);
+        if !left.is_zero() {
+            return;
+        }
+        self.check_until = None;
+        let present = self.graph.sources();
+        let (mut fine, mut lines) = (true, Vec::new());
+        for row in &self.rows {
+            let Some(capture) = &row.capture else { continue };
+            let error = capture.error();
+            let problem = match present.contains_key(&row.source.key) {
+                _ if !error.is_empty() => &error,
+                false if row.source.kind == Kind::App => "not playing anything right now.",
+                false => "not connected.",
+                true if !capture.running() => "can't be recorded right now.",
+                true => "",
+            };
+            let (good, line) = row.checked.verdict(&row.source.name, row.source.kind, problem);
+            fine &= good;
+            lines.push(line);
+        }
+        if self.bot_active() {
+            lines.push("The players: not checked, because the bot only joins the call when you press Record.".into());
+        }
+        if lines.is_empty() {
+            lines.push("Choose what to record first.".into());
+        }
+        self.message(if fine { "Sound check" } else { "Sound check: something needs a look" }, &lines.join("\n\n"));
+    }
+
+    // -- who uses the recorder ----------------------------------------------
+
+    /// Offer the chosen account and everyone who is in a voice channel.
+    fn show_accounts(&mut self) {
+        let mut accounts: Vec<_> = self.settings.account.iter().cloned().collect();
+        for member in self.bot.channels.iter().flat_map(|channel| &channel.members) {
+            if !accounts.iter().any(|account| account.0 == member.0) {
+                accounts.push(member.clone());
+            }
+        }
+        self.accounts = accounts;
+        let names: Vec<SharedString> = std::iter::once("The bot's owner").chain(self.accounts.iter().map(|account| account.1.as_str()))
+            .map(SharedString::from).collect();
+        let window = self.window();
+        window.set_accounts(ModelRc::new(VecModel::from(names)));
+        window.set_account(self.settings.account.is_some().into());
+    }
+
+    pub fn account_selected(&mut self, index: usize) {
+        self.settings.account = index.checked_sub(1).and_then(|i| self.accounts.get(i)).cloned();
+        self.save_settings();
+        self.show_accounts();
     }
 
     /// Pause the recording, or go on.
@@ -1413,6 +1531,7 @@ impl App {
         }));
         self.show_markers();
         self.show_transcript();
+        self.show_statistics();
         self.show_timeline();
         self.show_playback();
     }
@@ -2144,6 +2263,7 @@ impl App {
                 discord::Report::Posted { error, .. } => {
                     self.message("The summary could not be posted", &format!("{error}\n\nYou can try again on the session's Summary tab."));
                 }
+                discord::Report::Unannounced { text } => self.not_announced(&text),
                 discord::Report::Problem { text } => self.chat.status = text,
                 discord::Report::Failed { text } => {
                     self.chat.failed(&text);
@@ -2620,6 +2740,28 @@ impl App {
 
     // -- transcript -------------------------------------------------------
 
+    /// Only while they can be seen.
+    pub fn show_statistics(&self) {
+        let window = self.window();
+        let Some(session) = self.current.and_then(|i| self.sessions.get(i)).filter(|_| window.get_panel() == 3) else { return };
+        let speakers = statistics::speakers(session, &self.peaks);
+        let longest = speakers.first().map_or(0.0, |speaker| speaker.seconds).max(0.001);
+        let items: Vec<_> = speakers.iter().map(|speaker| {
+            let (r, g, b) = COLORS[speaker.track % COLORS.len()];
+            SpeakerItem { name: speaker.name.as_str().into(), time: format_time(speaker.seconds).into(),
+                share: format!("{:.0} %", speaker.share * 100.0).into(), fraction: (speaker.seconds / longest) as f32,
+                color: Color::from_rgb_u8(r, g, b) }
+        }).collect();
+        window.set_speakers(items.as_slice().into());
+        let mut text = format!("This session took {}.", format_time(session.length()));
+        let name = Self::campaign_name(session);
+        let (count, length) = statistics::campaign(self.sessions.iter(), name);
+        if count > 1 {
+            text += &format!(" The {count} sessions of {name} took {} in total, or {} on average.", format_time(length), format_time(length / count as f64));
+        }
+        window.set_statistics(text.into());
+    }
+
     fn show_transcript(&mut self) {
         let session = self.current.and_then(|i| self.sessions.get(i));
         let (transcript, error) = match session.map(Transcript::load_for) {
@@ -2915,6 +3057,7 @@ impl App {
             update_row(&self.track_model, index, item);
         }
         self.save_soon();
+        self.show_statistics();
     }
 
     pub fn edited(&mut self, title: &str, notes: &str) {
@@ -2945,6 +3088,7 @@ impl App {
             self.show_timeline();
         }
         self.save_soon();
+        self.show_statistics();
     }
 
     // -- timeline and markers ---------------------------------------------
@@ -3835,6 +3979,7 @@ impl App {
     pub fn tick(&mut self) {
         self.follow_bot();
         self.follow_chat();
+        self.announce();
         self.follow_setup();
         self.follow_job();
         self.follow_answer();
@@ -3842,6 +3987,7 @@ impl App {
         self.follow_sorting();
         self.follow_keys();
         self.show_sources();
+        self.follow_check();
         while let Ok(picked) = self.picked.1.try_recv() {
             self.picked(picked);
         }
@@ -4054,6 +4200,10 @@ fn connect(window: &AppWindow, app: &Shared) {
     on!(on_keep_summary_texts, |app| app.keep_summary_texts());
     on!(on_summary_closed, |app, confirmed| app.summary_closed(confirmed));
     on!(on_settings_opened, |app| app.settings_opened());
+    on!(on_check_sound, |app| app.check_sound(check::LENGTH));
+    on!(on_open_statistics, |app| app.show_statistics());
+    on!(on_announce_toggled, |app, on| app.announce_toggled(on));
+    on!(on_account_selected, |app, index| app.account_selected(index.max(0) as usize));
     on!(on_recorder_edited, |app, name| app.recorder_edited(&name));
     on!(on_privacy_moved, |app, level| app.set_privacy(level as usize));
     on!(on_settings_changed, |app| app.settings_changed());

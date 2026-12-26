@@ -125,9 +125,15 @@ fn commands_are_answered_and_summaries_posted() {
     orders.send(Order::Post { session: "/b".into(), channel: 13, text: "x".into() }).unwrap();
     let Report::Posted { error, .. } = next() else { panic!() };
     assert!(error.contains("Send Messages"), "{error}");
+    orders.send(Order::Announce { channel: 13, text: "x".into() }).unwrap();
+    assert_eq!(next(), Report::Unannounced { text: error });
 
     events.send(("CHANNEL_DELETE", json!({"id": "13", "type": 0, "guild_id": "1"}))).unwrap();
     assert_eq!(next(), Report::Channels { channels: vec![text_channel(10, "#recaps")] });
+    // What was said last is still sent when the recorder quits.
+    orders.send(Order::Announce { channel: 10, text: "It has stopped.".into() }).unwrap();
     drop(orders);
     assert_eq!(running.join().unwrap(), Ok(()));
+    let (request, _, body) = sent();
+    assert_eq!((request.as_str(), &body["content"]), ("POST /channels/10/messages", &json!("It has stopped.")));
 }

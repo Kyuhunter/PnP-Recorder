@@ -102,7 +102,12 @@ pub fn run(config: &Config, api: &str, orders: &Receiver<Order>, reports: &Sende
     let mut listening: Vec<u64> = Vec::new();
     let mut waiting: HashMap<String, Command> = HashMap::new();
     let mut known = None;
-    let mut posts: Option<Sender<Order>> = None;
+    let mut posts: Option<(Sender<Order>, thread::JoinHandle<()>)> = None;
+    // Send what is waiting. The last thing the recorder says is often that a recording has stopped.
+    let finish = |posts: Option<(Sender<Order>, thread::JoinHandle<()>)>| if let Some((queue, worker)) = posts {
+        drop(queue);
+        let _ = worker.join();
+    };
     loop {
         match orders.try_recv() {
             Ok(Order::Listen { channels }) => listening = channels,
@@ -122,27 +127,32 @@ pub fn run(config: &Config, api: &str, orders: &Receiver<Order>, reports: &Sende
                     }
                 });
             },
-            Ok(post @ Order::Post { .. }) => {
+            Ok(post @ (Order::Post { .. } | Order::Announce { .. })) => {
                 // One after another, so that messages don't mix.
-                let queue = posts.get_or_insert_with(|| {
+                let (queue, _) = posts.get_or_insert_with(|| {
                     let (queue, work) = channel();
                     let (api, token, reports) = (api.to_owned(), config.token.clone(), reports.clone());
-                    thread::spawn(move || for order in work {
-                        let Order::Post { session, channel, text } = order else { continue };
+                    let worker = thread::spawn(move || for order in work {
+                        let (session, channel, text) = match order {
+                            Order::Post { session, channel, text } => (Some(session), channel, text),
+                            Order::Announce { channel, text } => (None, channel, text),
+                            _ => continue,
+                        };
                         let error = parts(&text).iter().try_for_each(|part| {
                             send("POST", &format!("{api}/channels/{channel}/messages"), Some(&token), &message(part, false))
                         }).err().unwrap_or_default();
-                        let _ = reports.send(Report::Posted { session, error });
+                        match session {
+                            Some(session) => { let _ = reports.send(Report::Posted { session, error }); }
+                            None if !error.is_empty() => { let _ = reports.send(Report::Unannounced { text: error }); }
+                            None => {}
+                        }
                     });
-                    queue
+                    (queue, worker)
                 });
                 let _ = queue.send(post);
             }
-            Err(TryRecvError::Disconnected) => return Ok(()),
-            Err(TryRecvError::Empty) => {}
-        }
-        if stop.load(Relaxed) {
-            return Ok(());
+            Err(TryRecvError::Empty) if !stop.load(Relaxed) => {}
+            Err(_) => return Ok(finish(posts)),
         }
         waiting.retain(|_, command| command.since.elapsed() < PATIENCE);
         let Ok(event) = events.recv_timeout(Duration::from_millis(50)) else { continue };

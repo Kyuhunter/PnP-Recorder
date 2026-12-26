@@ -129,6 +129,7 @@ fn main() {
         let ui = weak.unwrap();
         if !shown.replace(true) {
             ui.set_tab(1); // the waveforms need to know their size
+            ui.window().take_snapshot().unwrap(); // even if the desktop doesn't show the window right now
             return disguise(&ui);
         }
         ui.invoke_wave_resized();
@@ -184,6 +185,9 @@ fn main() {
                 color: slint::Color::from_rgb_u8(r, g, b), text: (*text).into() }
         }).collect()));
         shot("review");
+        ui.set_panel(3);
+        ui.invoke_open_statistics();
+        shot("statistics");
         ui.set_panel(2);
         ui.set_summary(SUMMARY.into());
         ui.set_notes_has_note(true);

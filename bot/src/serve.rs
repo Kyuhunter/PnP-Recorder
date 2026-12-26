@@ -15,6 +15,8 @@ struct Call {
     players: Players,
     folder: PathBuf,
     guild: u64,
+    /// Whose voice the recorder already gets from the microphone.
+    own: Option<u64>,
     /// The bot's nickname from before, once it has been changed.
     nickname: Option<Option<String>>,
 }
@@ -23,7 +25,8 @@ fn channels(bot: &Bot) -> Vec<VoiceChannel> {
     let mut channels: Vec<_> = bot.channels.iter().map(|(id, channel)| {
         let guild = bot.guilds.get(&channel.guild).filter(|_| bot.guilds.len() > 1);
         let name = guild.map_or(channel.name.clone(), |guild| format!("{guild} / {}", channel.name));
-        VoiceChannel { id: *id, name, people: bot.people_in(*id).count() }
+        let members: Vec<_> = bot.people_in(*id).map(|(user, person)| (user, person.name.clone())).collect();
+        VoiceChannel { id: *id, name, people: members.len(), members }
     }).collect();
     channels.sort_by(|a, b| a.name.cmp(&b.name));
     channels
@@ -35,9 +38,9 @@ fn instant(time: f64) -> Instant {
     now.checked_sub(Duration::from_secs_f64((clock() - time).max(0.0))).unwrap_or(now)
 }
 
-/// Runs until `stop` is set or no more orders can come. `own` is whose voice the
-/// recorder already gets from the microphone.
-pub fn run(bot: &mut Bot, own: Option<u64>, rename: &dyn Fn(u64, Option<String>), orders: &Receiver<Order>,
+/// Runs until `stop` is set or no more orders can come. `owner` is the bot's
+/// owner, who uses the recorder unless an order says otherwise.
+pub fn run(bot: &mut Bot, owner: Option<u64>, rename: &dyn Fn(u64, Option<String>), orders: &Receiver<Order>,
     report: &dyn Fn(Report), stop: &AtomicBool) -> Result<(), String> {
     let mut known = None;
     let mut call: Option<Call> = None;
@@ -64,14 +67,14 @@ pub fn run(bot: &mut Bot, own: Option<u64>, rename: &dyn Fn(u64, Option<String>)
             return Ok(());
         }
         match order {
-            Ok(Order::Record { channel, folder, started, key }) => {
+            Ok(Order::Record { channel, folder, started, key, own }) => {
                 let encrypted = key.is_some();
                 if let Some(key) = key.and_then(|key| Key::from_recovery(&key)) {
                     vault::write_with(key);
                 }
                 let started = instant(started);
                 let guild = bot.channels.get(&channel).map_or(0, |c| c.guild);
-                call = Some(Call { players: Players::new(&folder, started, encrypted), folder, guild, nickname: None });
+                call = Some(Call { players: Players::new(&folder, started, encrypted), folder, guild, own: own.or(owner), nickname: None });
                 if let Err(text) = bot.join(channel) {
                     report(Report::Lost { text });
                 }
@@ -111,7 +114,7 @@ pub fn run(bot: &mut Bot, own: Option<u64>, rename: &dyn Fn(u64, Option<String>)
         match event {
             BotEvent::Audio(user, packet) => match call.players.audio(bot, user, &packet) {
                 Ok(Some((name, file))) => {
-                    let own = own == Some(user);
+                    let own = call.own == Some(user);
                     report(Report::Track { user, name, file, own });
                 }
                 Ok(None) => {}

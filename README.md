@@ -20,6 +20,8 @@ Written in Rust and light on memory: about 25 MB while recording two sources.
 
 **Record**
 - Pick any mix of applications, microphones and outputs, each with a level meter.
+- **Sound check** listens for ten seconds without recording anything, and tells you which sources are silent, too
+  quiet or distorted.
 - Tracks are saved as lossless FLAC and stay aligned, even if an app or a device
   goes away and comes back.
 - Organise sessions into campaigns. They are named and numbered for you, like
@@ -41,6 +43,7 @@ Written in Rust and light on memory: about 25 MB while recording two sources.
 - Click a track's name to change it. Discord and device names are only the default. Transcripts
   follow, and new sessions use the name you gave last, first of all in the same campaign.
 - Export the mix as MP3, Opus or FLAC.
+- See who spoke for how long, even after the audio is deleted.
 - Turn a session into text, with a model on your computer or an online service.
 - Summarise it with your own instructions, and approve what players get to see.
 - Let the app transcribe, summarise and look for page updates by itself after each recording. This is off until
@@ -113,7 +116,9 @@ It has `[REC]` in its name while it records.
 - Each player's track starts when they first speak. Rejoining continues it.
 - If the bot fails during a session, you get a warning and can switch to **Everyone on
   one track** for the rest of the call.
-- The bot owner's track is muted if a microphone is recorded too.
+- Your own track is muted if a microphone is recorded too. The app takes the bot's owner for you. If someone else
+  records, choose **Your account** in the settings, under **Discord bot**. Everyone who is in a voice channel is listed
+  there while the bot is chosen on the Record tab.
 
 The bot also works without the recorder's window:
 
@@ -298,6 +303,9 @@ add shortcuts for these commands by hand.
 Check a summary on the Review tab and click **Approve and post**. If the bot isn't connected,
 it is posted later. Any change to the summary needs a new
 approval. The same goes for notes: what you change later stays hidden until you approve it.
+
+The bot also tells players in that channel when a recording of the call starts and stops. You can turn that off in the
+settings. If a message can't be sent, you are asked to tell them yourself.
 
 In that channel, players can use `/summary`, for the latest approved summary or the one of a
 certain session, `/ask`, and `/recap`, which tells what their own character did and promised. Only the one who

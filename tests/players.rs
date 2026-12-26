@@ -193,3 +193,9 @@ fn players_can_check_where_everything_goes() {
     assert!(text.contains("paused, nothing is being recorded"), "{text}");
     assert_eq!(parts(&message(&text)).len(), 1, "fits into one message");
 }
+
+#[test]
+fn players_are_told_about_recordings() {
+    assert!(players::announcement("Strahd", None).contains("**Recording has started** for Strahd") && players::announcement("Strahd", None).contains("`/privacy`"));
+    assert!(players::announcement("Strahd", Some(3725.0)).ends_with("for Strahd after 1:02:05."));
+}

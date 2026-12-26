@@ -56,6 +56,7 @@ assert open(sys.argv[1] + "/../bot-pauses").read() == "pause\nresume\n" * 2 # by
 for session, number in zip(sessions, (77, 8)): # the first one was moved
     assert session["campaign"] == {"name": "Curse of Strahd", "number": number}, session
     assert session["title"] == f"Curse of Strahd #{number} - {session['created'][:10]}", session
+assert sessions[1]["tracks"].pop()["name"] == "Discord", sessions[1] # took over from the bot at the end
 for session in sessions: # the second time, the bot crashed after starting both tracks
     assert [t["name"] for t in session["tracks"]] == ["zz-last", "Ben", "Ana (Discord)"], session
     # The second session got the name that was given in the first one.
@@ -68,7 +69,7 @@ assert all(t["file"].endswith(".pnpa") for t in sessions[0]["tracks"]), sessions
 for path in glob.glob(sys.argv[1] + "/../trash/*"):
     assert open(path, "rb").read(8) == b"PNPAUD01", path
 # The stand-in for the bot doesn't encrypt, but the recorder does.
-assert (len(files(second + "/*.flac")), files(second + "/*.pnpa")) == (2, [sessions[1]["tracks"][0]["file"]])
+assert (len(files(second + "/*.flac")), files(second + "/*.pnpa")) == (2, [sessions[1]["tracks"][0]["file"], "04-discord.pnpa"])
 settings = json.load(open(sys.argv[1] + "/../config/pnp-recorder/settings.json"))["encryption"]
 items = json.load(open(sys.argv[1] + "/../one-password.json"))
 assert [item["title"] for item in items] == ["PnP Recorder audio key " + settings["key"]], settings
@@ -91,6 +92,10 @@ chat = [json.loads(line) for line in open(sys.argv[1] + "/../chat")]
 listens = [o["channels"] for o in chat if o["order"] == "listen"]
 assert listens[0] == [] and listens[-1] == [2**60 + 5], chat
 posts = [o for o in chat if o["order"] == "post"]
+told = [o for o in chat if o["order"] == "announce"]
+assert [o["channel"] for o in told] == [2**60 + 5] * 2 and "has started" in told[0]["text"] and "has stopped" in told[1]["text"], told
+own = open(sys.argv[1] + "/../own").read().split()
+assert own == ["None", "8"], own # the bot's owner, then Ben
 assert len(posts) == 1 and posts[0]["channel"] == 2**60 + 5 and posts[0]["text"].endswith("\n\nThey met Strahd."), posts
 assert posts[0]["text"].startswith("## Curse of Strahd #77 - "), posts
 answers = {o["id"]: o["text"] for o in chat if o["order"] == "answer"}

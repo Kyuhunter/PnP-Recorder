@@ -23,6 +23,8 @@ pub struct Settings {
     /// The name of the person who records, if they entered one.
     #[serde(default)]
     pub recorder: String,
+    /// Their account on Discord and its name, unless they own the bot.
+    pub account: Option<(u64, String)>,
     /// Campaigns added by hand, which may not have any sessions yet.
     #[serde(default)]
     pub campaigns: Vec<String>,
@@ -38,6 +40,9 @@ pub struct Settings {
     /// Whether the bot takes commands and posts summaries, and in which channel for each campaign.
     #[serde(default)]
     pub chat: bool,
+    /// Don't tell players in that channel when a recording starts and stops.
+    #[serde(default)]
+    pub unannounced: bool,
     #[serde(default)]
     pub campaign_posts: BTreeMap<String, u64>,
     /// How many questions from Discord to answer in a day, and how many it were on the last day.

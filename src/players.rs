@@ -9,7 +9,7 @@ use crate::bot::Link;
 use crate::cleanup::{Mode, Rule};
 use crate::discord::{Order, Report, TextChannel, message};
 use crate::privacy::{Level, place};
-use crate::session::{OWN, Session, discord_identity};
+use crate::session::{OWN, Session, discord_identity, format_time};
 use crate::settings::Settings;
 use crate::summary;
 use crate::transcript::{self, Engine, Job, allowed_host};
@@ -128,6 +128,15 @@ pub fn recap(names: &[String]) -> String {
 /// A summary with its title, as it's posted.
 pub fn post(session: &Session) -> String {
     message(&format!("## {}\n\n{}", session.title, summary::load(&session.folder)))
+}
+
+/// Tells players that a recording has started, or that it has stopped after some seconds.
+pub fn announcement(campaign: &str, length: Option<f64>) -> String {
+    match length {
+        None => message(&format!("🔴 **Recording has started** for {campaign}. What is said in the call is being recorded. \
+            Type `/privacy` to see where it goes.")),
+        Some(length) => message(&format!("⏹️ **Recording has stopped** for {campaign} after {}.", format_time(length))),
+    }
 }
 
 /// The approved summary with this number, or the latest one.

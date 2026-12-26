@@ -22,7 +22,8 @@ pub enum Order {
     /// Join a channel and write each player's track into a session that began at
     /// `started`, by the `clock` below.
     /// With a key, as text, the tracks are encrypted.
-    Record { channel: u64, folder: PathBuf, started: f64, key: Option<String> },
+    /// `own` is the account of whoever uses the recorder, or None for the bot's owner.
+    Record { channel: u64, folder: PathBuf, started: f64, key: Option<String>, #[serde(default)] own: Option<u64> },
     /// Ignore what is said from now on. The session is this many seconds long so far.
     Pause { elapsed: f64 },
     /// Go on, as if the session had begun at this time.
@@ -46,6 +47,9 @@ pub struct VoiceChannel {
     pub name: String,
     /// How many people are in it.
     pub people: usize,
+    /// Their accounts and names.
+    #[serde(default)]
+    pub members: Vec<(u64, String)>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -55,7 +59,7 @@ pub enum Report {
     Channels { channels: Vec<VoiceChannel> },
     /// The bot is in the call.
     Connected,
-    /// Someone spoke for the first time. `own` is the bot owner's voice.
+    /// Someone spoke for the first time. `own` is the voice of whoever uses the recorder.
     Track { user: u64, name: String, file: String, own: bool },
     /// Peaks since the last report, in the order of the tracks.
     Levels { levels: Vec<f32> },

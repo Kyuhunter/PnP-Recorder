@@ -16,6 +16,8 @@ pub enum Order {
     Answer { id: String, text: String },
     /// Post a session's summary.
     Post { session: PathBuf, channel: u64, text: String },
+    /// Tell players about a recording.
+    Announce { channel: u64, text: String },
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -39,6 +41,8 @@ pub enum Report {
     Privacy { id: String, channel: u64 },
     /// What became of a post. No error means that it's there.
     Posted { session: PathBuf, error: String },
+    /// Players could not be told about a recording.
+    Unannounced { text: String },
     /// Something went wrong, but the bot goes on.
     Problem { text: String },
     /// The bot can't run. Nothing follows.

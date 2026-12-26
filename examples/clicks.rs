@@ -337,14 +337,27 @@ fn main() {
                 ui.invoke_encryption_closed(true);
                 assert_eq!(ui.get_dialog_title(), "Waiting for the key");
                 assert!(!ui.get_encryption_on() && ui.get_encryption_key().is_empty());
+                app.borrow_mut().check_sound(Duration::from_millis(500));
             }
             12 => {
+                assert!(ui.get_dialog_title().starts_with("Sound check"), "{}", ui.get_dialog_title());
+                assert!(ui.get_dialog_text().contains("zz-last: ") && ui.get_check_left() == 0, "{}", ui.get_dialog_text());
+                shot("sound-check");
+                press(Key::Return.into());
                 assert!(ui.get_encryption_on() && ui.get_dialog_title().is_empty());
+                assert_eq!(ui.get_accounts().iter().collect::<Vec<_>>(), ["The bot's owner", "Ana", "Ben"]);
+                ui.invoke_account_selected(2);
+                assert_eq!((ui.get_account(), ui.get_accounts().row_data(1).unwrap().as_str()), (1, "Ben"));
                 assert_eq!((ui.get_service_models().row_count(), ui.get_service_models_status().as_str()), (12, ""));
                 assert_eq!(ui.get_summary_models().row_count(), 0); // a model is entered there
                 ui.invoke_open_settings();
                 shot("models-top");
-                send(WindowEvent::PointerScrolled { position: slint::LogicalPosition::new(900.0, 400.0), delta_x: 0.0, delta_y: -997.0 });
+                let scroll = |delta_y| send(WindowEvent::PointerScrolled { position: slint::LogicalPosition::new(900.0, 400.0), delta_x: 0.0, delta_y });
+                ui.set_chat_on(true);
+                scroll(-400.0);
+                shot("account");
+                ui.set_chat_on(false);
+                scroll(-639.0);
                 shot("models");
                 click(400.0, 455.0); // one of them
                 assert!(ui.get_online_model().starts_with("whisper-"), "{}", ui.get_online_model());
@@ -368,6 +381,11 @@ fn main() {
                 app.borrow_mut().toggle_play();
                 ui.set_panel(0);
                 shot("notes-panel");
+                ui.set_panel(3);
+                ui.invoke_open_statistics();
+                assert!(ui.get_speakers().iter().any(|s| s.name == "Thorin" && s.fraction > 0.0), "{:?}", ui.get_speakers().iter().collect::<Vec<_>>());
+                shot("statistics");
+                ui.set_panel(0);
                 assert!(ui.get_notes_folder().is_empty() && !ui.get_notes_has_note());
                 let notes = std::path::PathBuf::from(std::env::var("E2E_SHOTS").unwrap()).join("notes");
                 app.borrow_mut().use_notes(Some(notes.clone()));
@@ -723,6 +741,7 @@ fn main() {
                 assert_eq!(ui.get_warning(), "zz-last has been silent for 2 seconds.");
                 shot("silent");
                 assert_eq!(ui.get_session_number(), 8); // the one being recorded, although #77 exists
+                ui.invoke_choose_discord(1); // so players are told now
                 send(WindowEvent::CloseRequested);
             }
             19 => {
