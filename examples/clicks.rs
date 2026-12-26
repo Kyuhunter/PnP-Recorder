@@ -635,8 +635,12 @@ fn main() {
                 assert!(!ui.get_names_asking() && ui.get_correct_asking() && ui.get_correct_text().starts_with("7: "));
                 assert_eq!(ui.get_correct_position(), "Passage 1 of 2, the most doubtful ones first");
                 assert_eq!(ui.get_correct_unsure(), "The model wasn't sure about “pillars”.");
+                assert!(ui.get_correct_compared() && ui.get_correct_other() == "7: Behind the pillows");
                 shot("passage");
+                ui.set_correct_text(ui.get_correct_other());
                 ui.invoke_correct_closed(true);
+                assert_eq!(ui.get_transcript().row_data(7).unwrap().text, "7: Behind the pillows");
+                assert!(!ui.get_correct_compared());
                 assert!(ui.get_correct_position().starts_with("Passage 2 of 2") && ui.get_correct_text().starts_with("9: "));
                 ui.invoke_skip_passage();
                 assert!(!ui.get_correct_asking() && !ui.get_playing());
@@ -772,6 +776,31 @@ fn main() {
                 ui.set_tab(1);
                 ui.set_panel(0);
                 assert_eq!((ui.get_offers().row_count(), ui.get_dialog_text().as_str()), (0, "")); // it's for the running session
+                ui.set_tab(4);
+                let search = |text: &str| {
+                    ui.set_search_query(text.into());
+                    ui.invoke_search_edited();
+                    ui.set_search_status("…".into());
+                    for _ in 0..100 {
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                        app.borrow_mut().tick();
+                        if ui.get_search_status() != "…" { break; }
+                    }
+                    ui.get_search_hits()
+                };
+                assert_eq!(search("counts ARE").row_data(0).unwrap().place, "Page");
+                assert_eq!(search("nowhere").row_count(), 0);
+                assert_eq!(ui.get_search_status(), "Nothing found.");
+                let hits = search("dark hall");
+                assert!(hits.row_count() > 30, "{}", ui.get_search_status());
+                press(Key::Escape.into());
+                shot("search");
+                let place = hits.row_data(hits.row_count() - 1).unwrap().place;
+                ui.set_panel(0);
+                ui.invoke_open_hit(hits.row_count() as i32 - 1);
+                assert_eq!((ui.get_tab(), ui.get_panel(), ui.get_dialog_text().as_str()), (1, 1, ""), "{place}");
+                assert_eq!(ui.get_transcript_show(), ui.get_transcript().row_count() as i32 - 1);
+                ui.set_panel(0);
                 shot("posted");
                 ui.set_tab(2);
                 shot("settings-chat");

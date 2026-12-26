@@ -17,7 +17,8 @@ use std::thread;
 
 use pnp_recorder::capture::from_half;
 use pnp_recorder::session::Session;
-use pnp_recorder::transcript::{Engine, Line, Transcript};
+use pnp_recorder::transcript::{Engine, Line, Span, Transcript, replace_word};
+use pnp_recorder::flac::BLOCKS_PER_SEC;
 use serde::{Deserialize, Serialize};
 
 use client::Client;
@@ -66,8 +67,9 @@ impl Partial {
     }
 }
 
-/// Transcribe all tracks that aren't muted.
-pub fn run(folder: &Path, client: &Client, engine: &Engine, language: &str, progress: &dyn Fn(f32)) -> Result<(), String> {
+/// Transcribe all tracks that aren't muted. `corrections` are replaced in what is new.
+pub fn run(folder: &Path, client: &Client, engine: &Engine, language: &str, corrections: &[(String, String)], progress: &dyn Fn(f32))
+    -> Result<(), String> {
     let session = Session::load(folder).map_err(|e| format!("Can't read the session: {e}"))?;
     let mut turns: Vec<Turn> = Vec::new();
     for (index, track) in session.tracks.iter().enumerate().filter(|(_, t)| !t.muted) {
@@ -130,7 +132,7 @@ pub fn run(folder: &Path, client: &Client, engine: &Engine, language: &str, prog
         for (turn, said) in request.iter().zip(&partial.done[&key(request)]) {
             if !is_sound(&said.text) {
                 lines.push(Line { npc: String::new(), start: seconds(turn.start), end: seconds(turn.end),
-                    speaker: session.in_game_name(&session.tracks[turn.track]).into(), text: said.text.clone(), unsure: said.unsure.clone(),
+                    speaker: session.in_game_name(&session.tracks[turn.track]).into(), text: said.text.clone(), unsure: said.unsure.clone(), fixed: false, other: None,
                     track: session.tracks[turn.track].file.clone() });
             }
         }
@@ -141,9 +143,50 @@ pub fn run(folder: &Path, client: &Client, engine: &Engine, language: &str, prog
         Engine::Online { url, model } => format!("{model} at {}",
             pnp_recorder::transcript::allowed_host(url).unwrap_or(url)),
     };
-    let mut transcript = Transcript { npcs: false, model, lines };
+    let mut transcript = Transcript { model, lines, ..Transcript::default() };
+    for (from, to) in corrections {
+        transcript.replace(from, to);
+    }
+    if let Some(old) = Transcript::load(folder) {
+        let tracks: Vec<&str> = session.tracks.iter().filter(|t| !t.muted).map(|t| t.file.as_str()).collect();
+        transcript.keep(&old, &tracks);
+    }
     transcript.limit_doubts();
     transcript.save(folder).map_err(problem)?;
     let _ = fs::remove_file(folder.join(PARTIAL));
+    Ok(())
+}
+
+/// Let a better model listen to the passages that the first one wasn't sure about.
+pub fn second_opinion(folder: &Path, client: &Client, corrections: &[(String, String)], progress: &dyn Fn(f32)) -> Result<(), String> {
+    let session = Session::load(folder).map_err(|e| format!("Can't read the session: {e}"))?;
+    let transcript = Transcript::load(folder).ok_or("There is no transcript.")?;
+    let blocks = |time: f64| (time * BLOCKS_PER_SEC as f64).round() as usize;
+    let mut open: Vec<(Turn, Span)> = transcript.lines.iter().filter(|l| !l.unsure.is_empty() && l.other.is_none()).filter_map(|line| {
+        let track = session.tracks.iter().position(|t| Path::new(&t.file).file_stem() == Path::new(&line.track).file_stem())?;
+        Some((Turn { track, start: blocks(line.start), end: blocks(line.end) }, line.span()))
+    }).collect();
+    open.sort_by_key(|(turn, _)| (turn.track, turn.start));
+    let total = open.len().max(1);
+    let mut spans = open.iter().map(|(_, span)| span);
+    let mut done = 0;
+    progress(0.0);
+    // One by one, because at the edges of several passages, words can end up in the wrong one.
+    for request in pack(open.iter().map(|(turn, _)| *turn).collect(), false) {
+        let path = session.audio_path(&session.tracks[request[0].track]);
+        let said = wav(&path, &request).and_then(|wav| client.transcribe(&wav)).map(|pieces| assign(&request, &pieces))?;
+        // Saved every time, so that nothing is lost if this is cancelled.
+        let mut transcript = Transcript::load(folder).ok_or("There is no transcript.")?;
+        for (said, span) in said.iter().zip(&mut spans) {
+            let mut text = if is_sound(&said.text) { String::new() } else { said.text.clone() };
+            for (from, to) in corrections.iter().chain(&transcript.replaced) {
+                text = replace_word(&text, from, to).0;
+            }
+            transcript.compare(span, &text);
+        }
+        transcript.save(folder).map_err(|e| format!("Can't save the transcript: {e}"))?;
+        done += request.len();
+        progress(done as f32 / total as f32);
+    }
     Ok(())
 }

@@ -110,7 +110,7 @@ fn a_session_becomes_a_transcript_with_names_and_times() {
     let (url, seen) = service(&[500, 429]); // both are worth another try
     let client = Client::new(&url, "gpt-transcribe", "de", Some("sk-test".into()));
     let done = Mutex::new(Vec::new());
-    run(&folder, &client, &online(&url, "gpt-transcribe"), "de", &|p| done.lock().unwrap().push(p)).unwrap();
+    run(&folder, &client, &online(&url, "gpt-transcribe"), "de", &[], &|p| done.lock().unwrap().push(p)).unwrap();
     let transcript = Transcript::load(&folder).unwrap();
     let lines: Vec<_> = transcript.lines.iter().map(|l| (l.start.round(), l.speaker.as_str(), l.text.as_str())).collect();
     assert_eq!(lines, [(1.0, "Ana", "pitch 300"), (4.0, "Ben", "pitch 500"), (9.0, "Ana", "pitch 300"),
@@ -142,12 +142,12 @@ fn an_interrupted_transcription_continues_where_it_stopped() {
     let (url, seen) = service(&[200, 401, 401, 401]);
     let engine = online(&url, "whisper-x");
     let client = Client::new(&url, "whisper-x", "", None);
-    let error = run(&folder, &client, &engine, "", &|_| ()).unwrap_err();
+    let error = run(&folder, &client, &engine, "", &[], &|_| ()).unwrap_err();
     assert_eq!(error, "The service rejected the API key. Nope.");
     assert!(Transcript::load(&folder).is_none());
     let before = seen.lock().unwrap().len();
     assert_eq!(before, 2); // one for each person
-    run(&folder, &Client::new(&service(&[]).0, "whisper-x", "", None), &engine, "", &|_| ()).unwrap();
+    run(&folder, &Client::new(&service(&[]).0, "whisper-x", "", None), &engine, "", &[], &|_| ()).unwrap();
     let transcript = Transcript::load(&folder).unwrap();
     assert_eq!(transcript.lines.iter().map(|l| (l.start.round(), l.speaker.as_str())).collect::<Vec<_>>(),
         [(1.0, "Ana"), (4.0, "Ben"), (9.0, "Ana"), (50.0, "Ana")]);
@@ -269,7 +269,7 @@ fn names_are_passed_on_as_hints() {
         ("gpt-transcribe", "name=\"keywords[]\"\r\n\r\nBarovia\r\n"),
         ("voxtral-x", "name=\"context_bias\"\r\n\r\nBarovia\r\n")] {
         let (url, seen) = service(&[]);
-        run(&folder, &Client::new(&url, model, "de", None).expect(&names), &online(&url, model), "de", &|_| ()).unwrap();
+        run(&folder, &Client::new(&url, model, "de", None).expect(&names), &online(&url, model), "de", &[], &|_| ()).unwrap();
         let seen = seen.lock().unwrap();
         assert!(seen[0].form.contains(hint) && !seen[0].form.contains("<b>") && !seen[0].form.contains("Name 100"), "{}", seen[0].form);
     }
@@ -342,4 +342,47 @@ fn doubts_are_about_words_if_possible() {
     assert_eq!(doubts(&segment), [("Barowja".to_owned(), 0.2)]);
     assert_eq!(doubts(&json!({ "text": " All of it ", "avg_logprob": -2.0 }))[0].0, "All of it");
     assert!(doubts(&json!({ "text": "Fine", "avg_logprob": -0.2 })).is_empty() && doubts(&json!({ "text": "Unknown" })).is_empty());
+}
+
+#[test]
+fn corrections_stay_when_transcribing_again() {
+    let folder = session("again");
+    let again = |corrections: &[(String, String)]| {
+        let (url, _) = service(&[]);
+        run(&folder, &Client::new(&url, "gpt-transcribe", "de", None), &online(&url, "gpt-transcribe"), "de", corrections, &|_| ()).unwrap();
+        Transcript::load(&folder).unwrap()
+    };
+    let mut transcript = again(&[]);
+    transcript.correct(0, "Hello there");
+    transcript.correct(3, "");
+    transcript.replace_for_good("500", "five");
+    transcript.save(&folder).unwrap();
+    let transcript = again(&[("300".into(), "three".into()), ("Hello".into(), "Bye".into())]);
+    let texts: Vec<_> = transcript.lines.iter().map(|l| (l.start.round(), l.speaker.as_str(), l.text.as_str())).collect();
+    assert_eq!(texts, [(1.0, "Ana", "Hello there"), (4.0, "Ben", "pitch five"), (9.0, "Ana", "pitch three")]);
+    assert!(transcript.lines[0].fixed && !transcript.lines[1].fixed && transcript.removed.len() == 1);
+    assert_eq!(again(&[]).lines[0].text, "Hello there"); // every time
+}
+
+#[test]
+fn a_better_model_hears_doubtful_lines_only() {
+    let folder = session("opinion");
+    let (url, _) = service(&[]);
+    run(&folder, &Client::new(&url, "gpt-transcribe", "de", None), &online(&url, "gpt-transcribe"), "de", &[], &|_| ()).unwrap();
+    let mut transcript = Transcript::load(&folder).unwrap();
+    assert!(!transcript.wants_opinion());
+    for i in [0, 1, 3] {
+        transcript.lines[i].unsure = vec![("pitch".into(), 0.1)];
+    }
+    transcript.lines[1].text = "Pitsch 500".into();
+    transcript.save(&folder).unwrap();
+    assert!(transcript.wants_opinion());
+    let (url, seen) = service(&[]);
+    pnp_transcribe::second_opinion(&folder, &Client::new(&url, "gpt-transcribe", "de", None), &[("300".into(), "three".into())], &|_| ()).unwrap();
+    assert_eq!(seen.lock().unwrap().len(), 3);
+    let transcript = Transcript::load(&folder).unwrap();
+    assert_eq!(transcript.lines[1].other.as_deref(), Some("pitch 500"));
+    assert_eq!(transcript.lines[0].other.as_deref(), Some("pitch three"));
+    assert_eq!(transcript.lines[1].text, "Pitsch 500", "people decide");
+    assert!(transcript.lines[2].other.is_none() && !transcript.wants_opinion());
 }

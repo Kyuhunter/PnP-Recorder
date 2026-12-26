@@ -83,7 +83,7 @@ assert "E2E_RESUMED" in os.environ or online["model"] == "whisper-large-v3-turbo
 print(json.dumps({"report": "progress", "text": "Transcribing", "done": 0.5}), flush=True)
 time.sleep(1.2)
 words = "You enter a dark hall, and something large moves behind the pillars. What do you do?"
-lines = [{"start": i / 10, "end": i / 10 + 0.1, "speaker": (("Thorin", "Dana") if "E2E_RESUMED" in os.environ else ("Ben", "Ana"))[i % 2], "text": f"{i}: {words}" + (" Straahd!" if i == 5 else ""), "unsure": [["pillars", 0.1 + i / 100]] if i in (7, 9) else []} for i in range(40)]
+lines = [{"start": i / 10, "end": i / 10 + 0.1, "speaker": (("Thorin", "Dana") if "E2E_RESUMED" in os.environ else ("Ben", "Ana"))[i % 2], "text": f"{i}: {words}" + (" Straahd!" if i == 5 else ""), "unsure": [["pillars", 0.1 + i / 100]] if i in (7, 9) else [], **({"other": f"{i}: Behind the pillows"} if i == 7 else {})} for i in range(40)]
 with open(os.path.join(request["session"], "transcript.json"), "w") as file:
     json.dump({"model": "a test", "lines": lines}, file)
 print(json.dumps({"report": "finished"}), flush=True)

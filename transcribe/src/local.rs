@@ -83,8 +83,9 @@ impl Server {
         let threads = std::thread::available_parallelism().map_or(4, |n| (n.get() * 2 / 3).clamp(2, 8));
         // Low priority, so that everything else stays responsive.
         let child = command("nice").args(["-n", "15"]).arg(program).arg("-m").arg(model)
+            // Without the last one, it would listen a second time, only to report the language.
             .args(["--request-path", &secret, "--host", "127.0.0.1", "--port", &port.to_string(), "-t", &threads.to_string(),
-                "--inference-path", "/v1/audio/transcriptions", "--suppress-nst", "--split-on-word", "--language", "auto"])
+                "--inference-path", "/v1/audio/transcriptions", "--suppress-nst", "--split-on-word", "--language", "auto", "--no-language-probabilities"])
             .spawn().map_err(|e| format!("Can't start the local model: {e}"))?;
         let mut child = Running(child);
         let deadline = Instant::now() + Duration::from_secs(120);

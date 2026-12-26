@@ -178,6 +178,7 @@ export component SettingsPage inherits ScrollView {
     in-out property <bool> online;
     in property <[string]> local-models;
     in-out property <int> local-model;
+    in-out property <bool> opinion;
     in property <[string]> languages;
     in-out property <int> language;
     in property <[string]> services;
@@ -442,6 +443,15 @@ export component SettingsPage inherits ScrollView {
                         model: root.languages;
                         current-index <=> root.language;
                         selected => { root.changed(); }
+                    }
+                }
+
+                if root.online || root.local-model != 1: Setting {
+                    name: "Uncertain passages";
+                    CheckBox {
+                        text: "Get a second opinion from the accurate model on this computer (574 MB)";
+                        checked <=> root.opinion;
+                        toggled => { root.changed(); }
                     }
                 }
 

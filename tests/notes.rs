@@ -109,7 +109,7 @@ fn pages_give_names_and_material() {
     assert!(with_pages("[[Nobody]]", Some(&root), "Curse: Strahd").unwrap_err().contains("“Nobody”"));
     assert_eq!(with_pages("[[Nobody]]", None, "").unwrap(), "[[Nobody]]");
 
-    let line = |speaker: &str, text: &str| Line { npc: String::new(), unsure: Vec::new(), start: 0.0, end: 1.0, speaker: speaker.into(), track: String::new(), text: text.into() };
+    let line = |speaker: &str, text: &str| Line { npc: String::new(), unsure: Vec::new(), fixed: false, other: None, start: 0.0, end: 1.0, speaker: speaker.into(), track: String::new(), text: text.into() };
     let lines = [line("Thorin", "Hello."), line("Thorin", "Who is there?"), line("Ana", "Me.")];
     let pages = names(&root, "Curse: Strahd");
     let material = Material { system: "", session: &first, lines: &lines, instructions: "Rhyme", setting: "Gothic", previous: "", pages: Some(&pages) };
@@ -189,7 +189,7 @@ fn questions_find_what_fits() {
     fs::write(folder.join("Villain.md"), "---\nprivate: true\n---\nBen's father").unwrap();
     pnp_recorder::summary::save(&second.folder, "The group promised to protect Ireena.").unwrap();
     // Long small talk, with one passage that matters.
-    let mut lines: Vec<_> = (0..4000).map(|i| Line { npc: String::new(), unsure: Vec::new(), start: f64::from(i), end: f64::from(i) + 1.0, speaker: "Ana".into(),
+    let mut lines: Vec<_> = (0..4000).map(|i| Line { npc: String::new(), unsure: Vec::new(), fixed: false, other: None, start: f64::from(i), end: f64::from(i) + 1.0, speaker: "Ana".into(),
         track: String::new(), text: "Und dann würfeln wir noch einmal zusammen".into() }).collect();
     lines[2000].text = "Wir haben dem Müller versprochen, die Mühle zu reparieren".into();
     fs::write(first.folder.join("transcript.json"), serde_json::to_vec(&Transcript { npcs: false, lines, ..Default::default() }).unwrap()).unwrap();
@@ -381,7 +381,7 @@ fn searches_find_more_than_the_same_words() {
     let question = |text: &str| Question { library: root.join("../library"), notes: None, player: false, campaign: "Curse: Strahd".into(),
         about: String::new(), before: Vec::new(), text: text.into() };
     assert!(search_prompt(&question("Wer hat uns verraten?")).is_none(), "there is nothing to choose from");
-    let mut lines: Vec<_> = (0..4000).map(|i| Line { npc: String::new(), unsure: Vec::new(), start: f64::from(i), end: f64::from(i) + 1.0, speaker: "Ana".into(),
+    let mut lines: Vec<_> = (0..4000).map(|i| Line { npc: String::new(), unsure: Vec::new(), fixed: false, other: None, start: f64::from(i), end: f64::from(i) + 1.0, speaker: "Ana".into(),
         track: String::new(), text: "Und dann würfeln wir noch einmal zusammen".into() }).collect();
     lines[1000].text = "An der alten Wassermühle liegt ein Toter".into();
     lines[2000].text = "Es gibt drei Schlösser im Tal".into();
@@ -460,7 +460,7 @@ fn npcs_have_an_overview() {
     write_overview(&root, library, campaign).unwrap();
     assert!(!page.exists(), "nobody was found yet");
     write_session(&root, &first, "", Mode::Update).unwrap();
-    let line = |speaker: &str, npc: &str| Line { start: 0.0, end: 1.0, speaker: speaker.into(), track: String::new(), text: "x".into(), npc: npc.into(), unsure: Vec::new() };
+    let line = |speaker: &str, npc: &str| Line { start: 0.0, end: 1.0, speaker: speaker.into(), track: String::new(), text: "x".into(), npc: npc.into(), unsure: Vec::new(), fixed: false, other: None };
     let save = |session: &Session, lines| Transcript { lines, ..Default::default() }.save(&session.folder).unwrap();
     save(&first, vec![line("GM as Ilse", "Ilse"), line("GM", ""), line("GM as Ilse", "Ilse"), line("GM as Bat", "Bat"), line("Thorin", "Nobody")]);
     save(&second, vec![line("GM as ilse", "ilse")]);
@@ -476,4 +476,48 @@ fn npcs_have_an_overview() {
     fs::write(&page, text.replace("2 lines", "Two lines")).unwrap();
     write_overview(&root, library, campaign).unwrap();
     assert!(fs::read_to_string(&page).unwrap().contains("Two lines"));
+}
+
+#[test]
+fn words_are_found_everywhere() {
+    use pnp_recorder::search::{Place, Query, Target, find};
+    use pnp_recorder::transcript::Transcript;
+    let (root, mut first, mut second) = setup("exact");
+    let library = first.folder.parent().unwrap().to_owned();
+    first.notes = "- 0:00:05 Die MÜHLE brennt\nBen war da".into();
+    first.save().unwrap();
+    second.campaign = None;
+    second.save().unwrap();
+    let line = |start: f64, text: &str| Line { start, end: start + 1.0, speaker: "Thorin".into(), track: String::new(), text: text.into(), npc: String::new(),
+        unsure: Vec::new(), fixed: false, other: None };
+    let long = format!("{} die Wassermühle {}", "vorher ".repeat(20), "nachher ".repeat(60));
+    Transcript { lines: vec![line(1.0, "Wir haben Hunger"), line(7.0, &long)], ..Default::default() }.save(&first.folder).unwrap();
+    pnp_recorder::summary::save(&first.folder, "They saw the [[Mühle]].").unwrap();
+    pnp_recorder::summary::save(&second.folder, "Noch eine Mühle").unwrap();
+    write_session(&root, &first, "They saw the [[Mühle]].", Mode::Update).unwrap();
+    fs::write(root.join("Curse Strahd/Mühle.md"), "---\nprivate: true\n---\nSteht am Fluss.\nDie Mühle knarrt.").unwrap();
+    let search = |text: &str, whole_words, campaign: Option<&str>| find(&Query { library: library.clone(), notes: Some(root.clone()),
+        campaigns: vec!["Curse: Strahd".into()], campaign: campaign.map(Into::into), text: text.into(), whole_words });
+
+    let found = search(" mühle ", false, Some("Curse: Strahd"));
+    let places: Vec<_> = found.hits.iter().map(|h| (h.heading.as_str(), h.place.as_str(), h.hit.as_str())).collect();
+    let title = first.title.as_str();
+    assert_eq!(places, [("Mühle", "Private page", "Mühle"), ("Mühle", "Private page", "Mühle"), (title, "Notes", "MÜHLE"),
+        (title, "Summary", "Mühle"), (title, "Thorin, 0:00:07", "mühle")], "what the app copied into the note isn't there twice");
+    let last = &found.hits[4];
+    assert!(last.before.starts_with("…") && last.before.ends_with(" die Wasser") && last.after.starts_with(" nachher") && last.after.len() < 200);
+    assert_eq!(last.target, Target::Session(first.folder.clone(), Place::Line(7.0)));
+    assert_eq!(search("mühle", true, Some("Curse: Strahd")).total, 4);
+    assert_eq!(search("mühle", false, None).total, 6);
+    assert_eq!((search("ben", false, None).total, search("ben", true, None).hits[1].place.as_str()), (3, "Notes")); // also "Ben joined"
+    assert_eq!((search("steht am", false, None).total, search(" ", false, None).total, search("xyz", false, None).total), (1, 0, 0));
+
+    // What people change in a session's note is only there.
+    let note = find_note(&root, &first);
+    fs::write(&note, fs::read_to_string(&note).unwrap().replace("They saw", "They burned")).unwrap();
+    assert_eq!(search("burned", false, None).hits[0].place, "Page");
+}
+
+fn find_note(root: &std::path::Path, session: &Session) -> PathBuf {
+    pnp_recorder::notebook::find(root, session).unwrap()
 }

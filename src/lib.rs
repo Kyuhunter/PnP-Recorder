@@ -25,6 +25,7 @@ pub mod players;
 pub mod privacy;
 pub mod recap;
 pub mod remote;
+pub mod search;
 pub mod service_key;
 pub mod session;
 pub mod settings;

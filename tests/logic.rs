@@ -491,10 +491,10 @@ fn transcripts_tell_whom_the_game_master_speaks_as() {
     session.tracks = vec![Track { gm: true, ..Track::new("Dana", "bot-1.flac".into(), "discord:1".into()) },
         Track { character: "Thorin".into(), ..Track::new("Ben", "bot-2.flac".into(), "discord:2".into()) }];
     session.save().unwrap();
-    let line = |track: &str, text: &str| Line { start: 0.0, end: 1.0, speaker: String::new(), track: track.into(), text: text.into(), npc: String::new(), unsure: Vec::new() };
+    let line = |track: &str, text: &str| Line { start: 0.0, end: 1.0, speaker: String::new(), track: track.into(), text: text.into(), npc: String::new(), unsure: Vec::new(), fixed: false, other: None };
     let folder = session.folder.clone();
-    Transcript { model: "x".into(), npcs: false, lines: vec![line("bot-1.flac", "The door opens."), line("bot-2.flac", "Hello?"),
-        line("bot-1.flac", "Who goes there?"), line("bot-1.flac", "Bring him back.")] }.save(&folder).unwrap();
+    Transcript { model: "x".into(), lines: vec![line("bot-1.flac", "The door opens."), line("bot-2.flac", "Hello?"),
+        line("bot-1.flac", "Who goes there?"), line("bot-1.flac", "Bring him back.")], ..Default::default() }.save(&folder).unwrap();
     let load = || Transcript::load_for(&session).unwrap().unwrap();
     assert!(npcs::wanted(&load()));
     let prompt = npcs::prompt(&load(), "By the sea", &["Ilse".into()]);
@@ -525,7 +525,7 @@ fn transcripts_tell_whom_the_game_master_speaks_as() {
 fn misheard_names_are_found() {
     use pnp_recorder::spelling::suspects;
     use pnp_recorder::transcript::Line;
-    let line = |text: &str| Line { start: 0.0, end: 1.0, speaker: "Ben".into(), track: String::new(), text: text.into(), npc: String::new(), unsure: Vec::new() };
+    let line = |text: &str| Line { start: 0.0, end: 1.0, speaker: "Ben".into(), track: String::new(), text: text.into(), npc: String::new(), unsure: Vec::new(), fixed: false, other: None };
     let lines = [line("Strad ist in Barofia."), line("Das ist Strads Schloss, und Ireena wartet. Der Strand ist leer."), line("Wir sind in Bar Ovia, sagt Strahds Diener.")];
     let names = ["Strahd von Zarovich", "Barovia", "Ireena", "Jo"].map(String::from);
     let found = suspects(&lines, &names, &[]);
@@ -540,7 +540,7 @@ fn misheard_names_are_found() {
 fn only_the_greatest_doubts_remain() {
     use pnp_recorder::transcript::{Line, Transcript};
     let lines = (0..100).map(|i| Line { start: f64::from(i), end: 0.0, speaker: String::new(), track: String::new(), text: "Strad came".into(), npc: String::new(),
-        unsure: if i % 2 == 0 { vec![("Strad".into(), 0.4 - i as f32 / 1000.0)] } else { Vec::new() } }).collect();
+        unsure: if i % 2 == 0 { vec![("Strad".into(), 0.4 - i as f32 / 1000.0)] } else { Vec::new() }, fixed: false, other: None }).collect();
     let mut transcript = Transcript { lines, ..Default::default() };
     assert_eq!(transcript.doubtful()[..2], [98, 96]);
     transcript.limit_doubts();
@@ -574,4 +574,51 @@ fn players_can_offer_notes() {
     assert_eq!(session.notes, "Mine\n- 0:01:05 Thorin: We owe Roe\n- Thorin: Later\n");
     assert!((0..10).all(|_| session.offer(offer(8, "x", None))) && !session.offer(offer(8, "x", None)) && session.offer(offer(9, "x", None)));
     fs::remove_dir_all(library).unwrap();
+}
+
+#[test]
+fn corrections_survive_a_new_transcript() {
+    use pnp_recorder::transcript::{Line, Transcript};
+    let line = |start: f64, speaker: &str, text: &str| Line { start, end: start + 2.0, speaker: speaker.into(), track: format!("{}.flac", &speaker[..2]),
+        text: text.into(), npc: String::new(), unsure: vec![("x".into(), 0.1)], fixed: false, other: None };
+    let fresh = || Transcript { lines: vec![line(0.0, "GM", "Ich bin Ilse"), line(1.0, "Ben", "Hallo Strad"), line(5.0, "Ben", "Äh"),
+        line(9.0, "Ben", "Gut")], ..Default::default() };
+    let mut old = fresh();
+    old.lines[0].npc = "Ilse".into();
+    old.npcs = true;
+    old.correct(1, "Hallo, Graf");
+    old.correct(2, "");
+    old.correct(2, "Gut"); // looked at, and right
+    old.replace_for_good("Ich", "Icke");
+    old.lines.iter_mut().for_each(|line| line.track = line.track.replace("flac", "pnpa")); // encrypted in the meantime
+
+    let mut new = fresh();
+    new.lines[1].end += 0.4; // a bit different
+    new.lines.remove(3); // heard nothing this time
+    new.keep(&old, &["GM.pnpa", "Be.pnpa"]);
+    let texts: Vec<_> = new.lines.iter().map(|l| (l.text.as_str(), l.npc.as_str(), l.fixed)).collect();
+    assert_eq!(texts, [("Icke bin Ilse", "Ilse", false), ("Hallo, Graf", "", true), ("Gut", "", true)]);
+    assert!(new.npcs && new.removed.len() == 1);
+
+    let mut new = fresh();
+    new.lines.push(line(20.0, "GM", "Neu")); // nobody has looked for NPCs here
+    new.keep(&old, &["GM.flac"]);
+    assert!(!new.npcs && new.lines[0].npc == "Ilse");
+}
+
+#[test]
+fn a_second_opinion_settles_or_shows_both() {
+    use pnp_recorder::transcript::{Line, Transcript};
+    let line = |start: f64, text: &str| Line { start, end: start + 2.0, speaker: "Ben".into(), track: "a".into(), text: text.into(), npc: String::new(),
+        unsure: vec![("Strände".into(), 0.1)], fixed: false, other: None };
+    let mut transcript = Transcript { lines: vec![line(0.0, "Die Strände."), line(3.0, "Die Schränke")], ..Default::default() };
+    assert!(transcript.wants_opinion());
+    let spans: Vec<_> = transcript.lines.iter().map(Line::span).collect();
+    transcript.compare(&spans[0], "die Strände");
+    transcript.compare(&spans[1], "Die Strände");
+    assert!(transcript.lines[0].unsure.is_empty() && transcript.lines[0].other.is_none());
+    assert_eq!((transcript.lines[1].other.as_deref(), transcript.doubtful()), (Some("Die Strände"), vec![1]));
+    assert!(!transcript.wants_opinion());
+    transcript.correct(1, "Die Strände");
+    assert!(transcript.lines[1].fixed && transcript.lines[1].other.is_none() && transcript.doubtful().is_empty());
 }

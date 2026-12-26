@@ -20,7 +20,8 @@ use crate::players::{self, Asked, Chat};
 use crate::player::{Export, Player, codec};
 use crate::settings::{Settings, default_library, home};
 use crate::session::{Campaign, OWN, Offer, Recording, Session, Track, days_ago, discord_identity, format_time, local_time};
-use crate::transcript::{self, Choices, Job, LOCAL_MODELS, Request, SERVICES, Transcript};
+use crate::search::{self, Place, Target};
+use crate::transcript::{self, Choices, Engine, Job, LOCAL_MODELS, Opinion, Request, SERVICES, Transcript};
 use crate::notebook::{self, Mode as NoteMode, Outcome};
 use crate::pages::{self, Sorted};
 use crate::privacy::Level;
@@ -103,6 +104,8 @@ enum Dialog {
     Quit,
     Trash,
     Replace(PathBuf),
+    /// Ask the accurate model about uncertain passages.
+    Opinion,
     Export(Export),
     Convert(Conversion),
     /// Waiting for a key, and what to do then.
@@ -198,6 +201,10 @@ pub struct App {
     asked: BTreeMap<String, Vec<(Exchange, String)>>,
     /// The line of the transcript that is being corrected.
     correcting: Option<usize>,
+    /// When to search, so that not every letter counts, and where the results come from.
+    search_due: Option<Instant>,
+    searching: Option<Receiver<search::Found>>,
+    hits: Vec<Target>,
     /// Where playback of a single passage ends.
     play_until: Option<f64>,
     /// Words that may be misheard names.
@@ -313,6 +320,9 @@ impl App {
             recapping: None,
             watch: Watch::default(),
             correcting: None,
+            search_due: None,
+            searching: None,
+            hits: Vec::new(),
             play_until: None,
             suspects: Vec::new(),
             skipped: Vec::new(),
@@ -858,6 +868,7 @@ impl App {
         window.set_campaigns(names("No campaign"));
         window.set_campaign(index(&self.settings.campaign));
         window.set_filters(names("All sessions"));
+        window.set_search_campaigns(names("Everything"));
         self.show_asked();
         window.set_filter(index(&self.filter));
         let latest = self.settings.campaign.as_ref().and_then(|name| self.campaigns.get(name));
@@ -1566,6 +1577,7 @@ impl App {
         window.set_service(at(self.offered[0].iter().position(|i| SERVICES[*i].1 == choices.url), self.offered[0].len()));
         window.set_service_url(choices.url.as_str().into());
         window.set_online_model(choices.online_model.as_str().into());
+        window.set_opinion(choices.opinion);
         window.set_language(at(LANGUAGES.iter().position(|l| l.0 == choices.language), 0));
         let choices = &self.settings.summary;
         window.set_summary_service(at(self.offered[1].iter().position(|i| summary::SERVICES[*i].1 == choices.url), self.offered[1].len()));
@@ -1627,6 +1639,7 @@ impl App {
             url: window.get_service_url().trim().into(),
             online_model: window.get_online_model().trim().into(),
             language: LANGUAGES[pick(window.get_language(), LANGUAGES.len())].0.into(),
+            opinion: window.get_opinion(),
         };
         self.settings.summary.url = window.get_summary_url().trim().into();
         self.settings.summary.model = window.get_summary_model().trim().into();
@@ -1874,7 +1887,7 @@ impl App {
         let prompt = summary::prompt(&summary::Material { system: &choices.system, session, lines: &lines,
             instructions: &choices.instructions, setting: &setting, previous: &previous, pages: pages.as_deref() });
         Ok(Request { privacy: self.settings.privacy, session: session.folder.clone(), engine: choices.engine(), language: String::new(),
-            npcs, audio_keys: Vec::new(), names: Vec::new(), summary: Some(prompt), pages: false, question: None, reply: None, corrections: Vec::new() })
+            npcs, audio_keys: Vec::new(), names: Vec::new(), summary: Some(prompt), pages: false, question: None, reply: None, corrections: Vec::new(), opinion: Opinion::None })
     }
 
     fn start_summary(&mut self, request: &Request) {
@@ -2017,7 +2030,7 @@ impl App {
         let prompt = recap::story(&campaign, &about, &sessions, &self.settings.story_wishes);
         let request = Request { privacy: self.settings.privacy, session: latest.clone(), engine: self.settings.summary.engine(), language: String::new(),
             npcs: None, audio_keys: Vec::new(), names: Vec::new(), summary: Some(prompt), pages: false, question: None,
-            reply: Some(Look::Story.costs().into()), corrections: Vec::new() };
+            reply: Some(Look::Story.costs().into()), corrections: Vec::new(), opinion: Opinion::None };
         match Job::start(&request) {
             Ok(job) => {
                 self.recapping = Some((latest.clone(), Look::Story, job));
@@ -2073,7 +2086,7 @@ impl App {
         }
         let prompt = recap::prompt(kind, campaign, &about, &sessions, &threads, &pages, &wishes);
         let request = Request { privacy: self.settings.privacy, session: folder.clone(), engine: self.settings.summary.engine(), language: String::new(),
-            npcs: None, audio_keys: Vec::new(), names: Vec::new(), summary: Some(prompt), pages: false, question: None, reply: Some(kind.costs().into()), corrections: Vec::new() };
+            npcs: None, audio_keys: Vec::new(), names: Vec::new(), summary: Some(prompt), pages: false, question: None, reply: Some(kind.costs().into()), corrections: Vec::new(), opinion: Opinion::None };
         *(if kind == Look::Preparation { &mut self.settings.preparation_wishes } else { &mut self.settings.recap_wishes }) = wishes;
         self.save_settings();
         match Job::start(&request) {
@@ -2233,7 +2246,7 @@ impl App {
             before: self.asked.get(&campaign).into_iter().flatten().map(|(exchange, _)| exchange.clone()).collect(),
             player: false, campaign: campaign.clone(), text: text.clone() };
         let request = Request { privacy: self.settings.privacy, session: self.library.clone(), engine: self.settings.summary.engine(), language: String::new(),
-            npcs: None, audio_keys: Vec::new(), names: Vec::new(), summary: None, pages: false, question: Some(question), reply: None, corrections: Vec::new() };
+            npcs: None, audio_keys: Vec::new(), names: Vec::new(), summary: None, pages: false, question: Some(question), reply: None, corrections: Vec::new(), opinion: Opinion::None };
         match Job::start(&request) {
             Ok(job) => {
                 self.asked_campaign = Some(campaign); // stays, even if another one is recorded for
@@ -2496,7 +2509,7 @@ impl App {
             player: true, before: Vec::new(), campaign: asked.campaign.clone(), text: asked.text.clone() };
         let request = Request { privacy: self.settings.privacy, session: self.library.clone(), engine: self.settings.summary.engine(), language: String::new(),
             npcs: None, audio_keys: Vec::new(), names: Vec::new(), summary: None, pages: false, question: Some(question), reply: None,
-            corrections: Vec::new() };
+            corrections: Vec::new(), opinion: Opinion::None };
         match Job::start(&request) {
             Ok(job) => self.chat.asking = Some((asked, job)),
             Err(_) => self.chat.answer(asked.id, "Sorry, there is no answer right now."),
@@ -2575,7 +2588,7 @@ impl App {
         let material = summary::Material { system: "", session, lines: &lines, instructions: "", setting: &setting,
             previous: "", pages: Some(&names) };
         let request = Request { privacy: self.settings.privacy, session: session.folder.clone(), engine: choices.engine(), language: String::new(),
-            npcs: None, audio_keys: Vec::new(), summary: Some(pages::prompt(&material, &summary, &found, &threads)), names: threads, pages: true, question: None, reply: None, corrections: Vec::new() };
+            npcs: None, audio_keys: Vec::new(), summary: Some(pages::prompt(&material, &summary, &found, &threads)), names: threads, pages: true, question: None, reply: None, corrections: Vec::new(), opinion: Opinion::None };
         let list = found.iter().map(|page| page.name.as_str()).collect::<Vec<_>>().join(", ");
         Ok((request, list))
     }
@@ -2655,7 +2668,7 @@ impl App {
         let prompt = pages::sort_prompt(campaign, &sorting.about, &names, &sorting.batches[sorting.done]);
         let request = Request { privacy: self.settings.privacy, session: self.library.clone(), engine: self.settings.summary.engine(), language: String::new(),
             npcs: None, audio_keys: Vec::new(), names: Vec::new(), summary: Some(prompt), pages: false, question: None, reply: Some("imports".into()),
-            corrections: Vec::new() };
+            corrections: Vec::new(), opinion: Opinion::None };
         match Job::start(&request) {
             Ok(job) => self.sorting.as_mut().unwrap().job = Some(job),
             Err(error) => self.end_sorting(&format!("pnp-transcribe could not be started: {error}")),
@@ -2930,6 +2943,7 @@ impl App {
             .filter(|(n, _)| *n > 0).map(|(n, what)| count(n, what)).collect();
         self.suspects = suspects;
         self.window().set_transcript_check(if parts.is_empty() { String::new() } else { format!("{} to check", parts.join(" and ")) }.into());
+        self.window().set_transcript_opinion(transcript.wants_opinion());
         self.window().set_transcript_model(transcript.model.into());
         if let Some(error) = error {
             self.message("Can't save the transcript", &error.to_string());
@@ -2952,6 +2966,9 @@ impl App {
             let words: Vec<_> = line.unsure.iter().map(|(word, _)| format!("“{word}”")).collect();
             if words.is_empty() { String::new() } else { format!("The model wasn't sure about {}.", words.join(", ")) }
         }).into());
+        let other = said.as_ref().and_then(|line| line.other.clone());
+        window.set_correct_compared(other.is_some());
+        window.set_correct_other(other.unwrap_or_default().into());
         window.set_correct_npc(said.map_or(String::new(), |line| line.npc).into());
         window.set_correct_text(line.map_or_else(Default::default, |l| l.text));
         window.set_correct_from("".into());
@@ -2975,6 +2992,92 @@ impl App {
             found += &format!(" and {} in the summary", times(count(&window.get_summary())));
         }
         window.set_correct_found(if from.is_empty() { String::new() } else { found + ". Upper and lower case matter." }.into());
+    }
+
+    pub fn open_opinion(&mut self) {
+        if self.job.is_some() {
+            return self.message("Already busy", "Please wait for the other transcript or summary, or cancel it first.");
+        }
+        self.ask("Get a second opinion?", "The accurate model listens to the uncertain passages again. Where it hears the same, the mark goes away. \
+            Otherwise you see both versions under “Check…”. This takes about 20 seconds for each of up to 40 passages, depending on your computer, where everything stays. \
+            The first time, the model is downloaded (574 MB).", "Start", Dialog::Opinion);
+    }
+
+    fn start_opinion(&mut self) {
+        self.save_now();
+        let Some(session) = self.current.and_then(|i| self.sessions.get(i)).filter(|_| self.job.is_none()) else { return };
+        match Job::start(&Request { opinion: Opinion::Only, ..self.transcribe_request(session) }) {
+            Ok(job) => {
+                self.job = Some(job);
+                self.window().set_transcribe_progress(0.0);
+                self.window().set_transcribing("Starting…".into());
+            }
+            Err(error) => self.message("Can't get a second opinion", &format!("pnp-transcribe could not be started: {error}")),
+        }
+    }
+
+    // -- search -----------------------------------------------------------
+
+    pub fn search_edited(&mut self) {
+        self.search_due = Some(Instant::now() + Duration::from_millis(250));
+    }
+
+    fn follow_search(&mut self) {
+        let window = self.window();
+        if self.search_due.take_if(|due| Instant::now() >= *due).is_some() {
+            self.save_now();
+            let campaign = self.campaign_at(window.get_search_campaign());
+            let query = search::Query { library: self.library.clone(), notes: self.settings.notes.clone(),
+                campaigns: campaign.as_ref().map_or_else(|| self.campaigns.keys().cloned().collect(), |name| vec![name.clone()]),
+                campaign, text: window.get_search_query().into(), whole_words: window.get_search_whole() };
+            let (sender, found) = channel();
+            std::thread::spawn(move || sender.send(search::find(&query)));
+            self.searching = Some(found); // the results of an earlier search don't matter any more
+        }
+        let Some(found) = self.searching.as_ref().and_then(|found| found.try_recv().ok()) else { return };
+        self.searching = None;
+        let shown = found.hits.len();
+        window.set_search_status(match found.total {
+            _ if window.get_search_query().trim().is_empty() => String::new(),
+            0 => "Nothing found.".into(),
+            1 => "1 place".into(),
+            n if n > shown => format!("{n} places. These are the first {shown}."),
+            n => format!("{n} places"),
+        }.into());
+        let items: Vec<_> = found.hits.iter().map(|hit| HitItem { heading: hit.heading.as_str().into(), place: hit.place.as_str().into(),
+            before: hit.before.as_str().into(), hit: hit.hit.as_str().into(), after: hit.after.as_str().into() }).collect();
+        window.set_search_hits(ModelRc::new(VecModel::from(items)));
+        self.hits = found.hits.into_iter().map(|hit| hit.target).collect();
+    }
+
+    pub fn open_hit(&mut self, index: usize) {
+        let (folder, place) = match self.hits.get(index).cloned() {
+            Some(Target::Session(folder, place)) => (folder, place),
+            Some(Target::Page(path)) => return open_outside(notebook::address(&path)),
+            None => return,
+        };
+        if self.recording.as_ref().is_some_and(|recording| recording.session.folder == folder) {
+            return self.message("This session is being recorded", "You can open it on the Review tab after the recording.");
+        }
+        self.save_now();
+        if let Some(index) = self.sessions.iter().position(|session| session.folder == folder) {
+            self.show_session(Some(index));
+        } else {
+            self.filter = None;
+            self.reload(Some(&folder));
+        }
+        if self.current_folder() != Some(folder) {
+            return self.message("Not found", "This session was deleted or moved.");
+        }
+        let window = self.window();
+        window.set_tab(1);
+        window.set_panel(match place { Place::Marker(_) | Place::Notes => 0, Place::Line(_) => 1, Place::Summary => 2 });
+        if let Place::Marker(time) | Place::Line(time) = place {
+            self.seek(time);
+        }
+        if let Place::Line(time) = place && let Some(line) = self.lines.iter().position(|start| *start == time) {
+            window.set_transcript_show(line as i32);
+        }
     }
 
     /// Go through names that may be misheard, and then through uncertain passages.
@@ -3019,7 +3122,7 @@ impl App {
         let (before, about) = (text.clone(), self.settings.campaign_about.entry(campaign).or_default());
         for (suspect, chosen) in self.suspects.iter().zip(chosen) {
             if chosen {
-                transcript.replace(&suspect.from, &suspect.to);
+                transcript.replace_for_good(&suspect.from, &suspect.to);
                 text = transcript::replace_word(&text, &suspect.from, &suspect.to).0;
                 about.remember(&suspect.from, &suspect.to);
             } else if window.get_names_forget() {
@@ -3087,20 +3190,15 @@ impl App {
         let Ok(Some(mut transcript)) = Transcript::load_for(session) else { return };
         if let Some(line) = line.filter(|i| *i < transcript.lines.len()) {
             let text = window.get_correct_text().split_whitespace().collect::<Vec<_>>().join(" ");
-            if text.is_empty() {
-                transcript.lines.remove(line);
-            } else {
-                transcript.lines[line].text = text;
-                transcript.lines[line].unsure.clear(); // someone has looked at it
-                if window.get_correct_gm() {
-                    transcript.lines[line].npc = npcs::clean(&window.get_correct_npc());
-                }
+            if window.get_correct_gm() {
+                transcript.lines[line].npc = npcs::clean(&window.get_correct_npc());
             }
+            transcript.correct(line, &text);
         }
         let (from, to) = (window.get_correct_from().trim().to_owned(), window.get_correct_to().trim().to_owned());
         let mut result = Ok(());
         if !from.is_empty() && !to.is_empty() {
-            transcript.replace(&from, &to);
+            transcript.replace_for_good(&from, &to);
             if window.get_correct_remember() && from != to {
                 let campaign = window.get_correct_campaign().to_string();
                 self.settings.campaign_about.entry(campaign).or_default().remember(&from, &to);
@@ -3249,7 +3347,8 @@ impl App {
         let choices = &self.settings.transcribe;
         let corrections = self.settings.campaign_about.get(Self::campaign_name(session)).map_or(Vec::new(), summary::About::corrections);
         Request { privacy: self.settings.privacy, session: session.folder.clone(), engine: choices.engine(), language: choices.language.clone(),
-            npcs: None, audio_keys: vault::known_keys(), summary: None, names: self.names_for(session), pages: false, question: None, reply: None, corrections }
+            npcs: None, audio_keys: vault::known_keys(), summary: None, names: self.names_for(session), pages: false, question: None, reply: None, corrections,
+            opinion: if choices.opinion && !transcript::is_accurate(match &choices.engine() { Engine::Local { model } | Engine::Online { model, .. } => model }) { Opinion::After } else { Opinion::None } }
     }
 
     /// Names that are likely to be said in a session, most important first.
@@ -3331,10 +3430,12 @@ impl App {
                     self.show_transcript();
                 }
                 transcript::Report::Answer { .. } => {} // only for questions
-                transcript::Report::Note { text } => self.message("The transcript doesn't tell whom the game master speaks as", &text),
+                transcript::Report::Note { text } => self.message(
+                    if self.job.as_ref().is_some_and(|job| job.summary) { "The transcript doesn't tell whom the game master speaks as" } else { "There is no second opinion" }, &text),
                 transcript::Report::Failed { text } => {
                     let what = if self.job.as_ref().is_some_and(|job| job.pages) { "search for page news" }
-                        else if self.job.as_ref().is_some_and(|job| job.summary) { "summary" } else { "transcription" };
+                        else if self.job.as_ref().is_some_and(|job| job.summary) { "summary" }
+                        else if self.job.as_ref().is_some_and(|job| job.opinion) { "second opinion" } else { "transcription" };
                     let title = format!("The {what} stopped");
                     if self.is_unfinished(&self.job.as_ref().unwrap().session) {
                         notify(&title, &text, true);
@@ -3754,6 +3855,7 @@ impl App {
                 self.sort_next();
             }
             Dialog::Quit if confirmed => self.quit(),
+            Dialog::Opinion if confirmed => self.start_opinion(),
             Dialog::Trash if confirmed => self.move_to_trash(),
             Dialog::Replace(path) if confirmed => self.export_to(&path),
             _ => {}
@@ -4350,6 +4452,7 @@ impl App {
         self.follow_answer();
         self.follow_recap();
         self.follow_sorting();
+        self.follow_search();
         self.follow_keys();
         self.show_sources();
         self.follow_check();
@@ -4566,6 +4669,9 @@ fn connect(window: &AppWindow, app: &Shared) {
     on!(on_open_recap, |app, preparing| app.open_recap(if preparing { Look::Preparation } else { Look::Recap }));
     on!(on_open_story, |app| app.open_recap(Look::Story));
     on!(on_open_check, |app| app.open_check());
+    on!(on_open_opinion, |app| app.open_opinion());
+    on!(on_search_edited, |app| app.search_edited());
+    on!(on_open_hit, |app, index| app.open_hit(index as usize));
     on!(on_name_toggled, |app, index, on| app.name_toggled(index as usize, on));
     on!(on_names_closed, |app, confirmed| app.names_closed(confirmed));
     on!(on_skip_passage, |app| app.skip_passage());

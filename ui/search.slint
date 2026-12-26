@@ -1,0 +1,77 @@
+import { Button, CheckBox, ComboBox, LineEdit, ListView, Palette } from "std-widgets.slint";
+
+export struct HitItem { heading: string, place: string, before: string, hit: string, after: string }
+
+// Finds every place that contains certain words.
+export component SearchPage inherits VerticalLayout {
+    in property <[string]> campaigns; // the first one is all of them
+    in-out property <int> campaign;
+    in-out property <string> query;
+    in-out property <bool> whole-words;
+    in property <[HitItem]> hits;
+    in property <string> status;
+    callback edited;
+    callback open(int);
+    padding: 20px;
+    spacing: 10px;
+    HorizontalLayout {
+        spacing: 8px;
+        LineEdit {
+            horizontal-stretch: 1;
+            text <=> root.query;
+            placeholder-text: "Search for a word or name";
+            init => { self.focus(); }
+            edited => { root.edited(); }
+        }
+        VerticalLayout {
+            alignment: center;
+            CheckBox { text: "Whole words"; checked <=> root.whole-words; toggled => { root.edited(); } }
+        }
+        ComboBox {
+            width: 260px;
+            model: root.campaigns;
+            current-index <=> root.campaign;
+            selected => { root.edited(); }
+        }
+    }
+    Text {
+        vertical-stretch: root.hits.length == 0 ? 1 : 0;
+        text: root.status != "" ? root.status
+            : "Shows every place in transcripts, summaries, notes, markers and your pages that contains exactly this. Nothing leaves this computer.";
+        color: Palette.foreground;
+        opacity: 0.7;
+        wrap: word-wrap;
+    }
+    if root.hits.length > 0: ListView {
+        vertical-stretch: 1;
+        for hit[i] in root.hits: Rectangle {
+            height: 48px;
+            border-radius: 4px;
+            background: area.has-hover ? Palette.foreground.transparentize(93%) : transparent;
+            accessible-role: button;
+            accessible-label: hit.heading + ", " + hit.place + ": " + hit.before + hit.hit + hit.after;
+            accessible-action-default => { root.open(i); }
+            area := TouchArea { mouse-cursor: pointer; clicked => { root.open(i); } }
+            VerticalLayout {
+                padding: 4px;
+                padding-right: 16px;
+                alignment: center;
+                spacing: 2px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text { text: hit.heading; color: Palette.foreground; font-weight: 700; }
+                    Text { horizontal-stretch: 1; min-width: 0px; text: hit.place; color: Palette.foreground; opacity: 0.6; overflow: elide; }
+                }
+                HorizontalLayout {
+                    Text { text: hit.before; color: Palette.foreground; }
+                    Rectangle {
+                        background: #e0a10055;
+                        border-radius: 2px;
+                        HorizontalLayout { Text { text: hit.hit; color: Palette.foreground; } }
+                    }
+                    Text { horizontal-stretch: 1; min-width: 0px; text: hit.after; color: Palette.foreground; overflow: elide; }
+                }
+            }
+        }
+    }
+}

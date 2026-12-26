@@ -79,6 +79,26 @@ fn replace(text: &str, id: &str, content: &str, mode: Mode) -> Option<String> {
     Some(format!("{}{}\n\n{}", &text[..from], old.trim(), block(id, content)))
 }
 
+/// Whether this is the note of a session. Other blocks have names that don't begin with a date.
+pub(crate) fn is_session(text: &str) -> bool {
+    text.match_indices(MARK).any(|(at, _)| text[at + MARK.len()..].trim_start().starts_with(|c: char| c.is_ascii_digit()))
+}
+
+/// A note without what the app wrote about a session, unless people have changed that.
+pub(crate) fn without_sessions(text: &str) -> String {
+    let (mut result, mut rest) = (String::new(), text);
+    while let Some(from) = rest.find(MARK) {
+        let line = rest[from..].find('\n').map_or(rest.len(), |n| from + n + 1);
+        let mut header = rest[from + MARK.len()..line].split_whitespace();
+        let (id, sum) = (header.next().unwrap_or(""), header.next().unwrap_or(""));
+        let end = rest[line..].find(END).map(|n| line + n)
+            .filter(|end| id.starts_with(|c: char| c.is_ascii_digit()) && checksum(&rest[line..*end]) == sum);
+        result += &rest[..if end.is_some() { from } else { line }];
+        rest = &rest[end.map_or(line, |end| end + END.len())..];
+    }
+    result + rest
+}
+
 /// All notes in a folder and below, but nothing hidden.
 pub(crate) fn notes(folder: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();

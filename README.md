@@ -62,7 +62,8 @@ Written in Rust and light on memory: about 25 MB while recording two sources.
 - Import old notes, and let a model sort them into pages if you like.
 - Ask questions about everything that happened.
 - A recap to read aloud, the story of the whole campaign so far, and a private page to prepare the next session.
-- Uncertain passages and misheard names of a transcript to check, as long as there is audio.
+- Uncertain passages and misheard names of a transcript to check, as long as there is audio, with a second opinion from a better model.
+- An exact search through all transcripts, summaries, notes and pages.
 - Players can use `/summary`, `/ask`, `/recap` and `/note` in Discord. They only learn what you approved or shared. `/privacy` shows them where their voices and texts go.
 - A backup of all text in a second folder.
 
@@ -188,7 +189,7 @@ continues where it stopped.
 
 Names of players, characters and pages are given to the model as hints, so that it can spell them right.
 If something is still wrong, click **Correct…** in a line, or **Replace…** to change a word in the whole
-session, and in its summary too if you want. Transcribing again discards these corrections.
+session, and in its summary too if you want. These corrections stay if you transcribe again.
 
 ## Summaries
 
@@ -342,6 +343,16 @@ Below a transcript, the app tells how many names and uncertain passages there ar
 resemble a name from your pages or campaign, such as "Strad" and "Strahd". Then it plays the passages that the speech model
 was least sure about, up to 40, so that you can correct them. Do this before the audio is deleted. Uncertain passages are only
 known for models on this computer and for services that tell how sure they are, such as Groq.
+
+**Second opinion…** lets the accurate model listen to the uncertain passages on this computer. Where it hears the same, the mark goes
+away. Otherwise, **Check…** shows both versions. On a laptop with 12 cores, it took about 20 seconds per passage. In the settings, you can have this done after every transcription.
+
+## Search
+
+![Search for a word](docs/images/search.png)
+
+The **Search** tab (Ctrl+F) shows every place in transcripts, summaries, notes, markers and your pages that contains certain words.
+Click one to open it. This needs no language model, and nothing leaves your computer. Private notes and pages are found too.
 
 ## The story so far
 

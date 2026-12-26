@@ -10,10 +10,10 @@ use pnp_recorder::costs::{self, Usage};
 use pnp_recorder::service_key;
 use pnp_recorder::settings::Settings;
 use pnp_recorder::vault::{self, Key};
-use pnp_recorder::transcript::{Engine, Report, Request, Transcript, allowed_host};
+use pnp_recorder::transcript::{ACCURATE, Engine, Opinion, Report, Request, Transcript, allowed_host};
 use pnp_recorder::summary::{self, Prompt};
 use pnp_transcribe::client::Client;
-use pnp_transcribe::{chat, local, models, run};
+use pnp_transcribe::{chat, local, models, run, second_opinion};
 
 fn report(report: &Report) {
     let mut out = std::io::stdout().lock();
@@ -32,24 +32,38 @@ fn progress(text: &str) -> impl Fn(f32) {
     }
 }
 
-fn transcribe() -> Result<(), String> {
+fn work() -> Result<(), String> {
     let mut line = String::new();
     std::io::stdin().read_line(&mut line).map_err(|e| e.to_string())?;
     let request: Request = serde_json::from_str(&line).map_err(|_| "This program is started by PnP Recorder.")?;
     vault::prefer(Settings::load().encryption.store);
     request.audio_keys.iter().filter_map(|key| Key::from_recovery(key)).for_each(|key| vault::remember(&key));
+    if request.opinion == Opinion::Only {
+        return ask_accurate(&request);
+    }
+    transcribe(&request)?;
+    if request.opinion == Opinion::After && let Err(text) = ask_accurate(&request) {
+        report(&Report::Note { text }); // there is a transcript anyway
+    }
+    Ok(())
+}
+
+/// Ask the accurate model on this computer about what the transcript isn't sure of.
+fn ask_accurate(request: &Request) -> Result<(), String> {
+    if !Transcript::load(&request.session).is_some_and(|transcript| transcript.wants_opinion()) {
+        return Ok(());
+    }
+    let file = local::model_file(ACCURATE, &progress("Downloading the accurate model"))?;
+    report(&Report::Progress { text: "Loading the accurate model".into(), done: 0.0 });
+    let server = local::Server::start(&file)?;
     let language = request.language.trim();
-    let run = |client: &Client, progress: &dyn Fn(f32)| {
-        run(&request.session, client, &request.engine, language, progress)?;
-        if request.corrections.is_empty() {
-            return Ok(());
-        }
-        let Some(mut transcript) = Transcript::load(&request.session) else { return Ok(()) };
-        for (from, to) in &request.corrections {
-            transcript.replace(from, to);
-        }
-        transcript.save(&request.session).map_err(|e| format!("Can't save the transcript: {e}"))
-    };
+    let client = Client::new(&server.url, ACCURATE, if language.is_empty() { "auto" } else { language }, None).expect(&request.names);
+    second_opinion(&request.session, &client, &request.corrections, &progress("Getting a second opinion"))
+}
+
+fn transcribe(request: &Request) -> Result<(), String> {
+    let language = request.language.trim();
+    let run = |client: &Client, progress: &dyn Fn(f32)| run(&request.session, client, &request.engine, language, &request.corrections, progress);
     match &request.engine {
         Engine::Local { model } => {
             let file = local::model_file(model, &progress("Downloading the model"))?;
@@ -133,7 +147,7 @@ fn main() {
     if let [command, kind, url] = &arguments[..] && command == "models" {
         return list_models(kind, url);
     }
-    report(&match transcribe() {
+    report(&match work() {
         Ok(()) => Report::Finished,
         Err(text) => Report::Failed { text },
     });

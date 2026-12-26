@@ -13,7 +13,17 @@ export component TranscriptView inherits VerticalLayout {
     callback correct(int);
     in property <string> check; // what should be checked
     callback open-check;
+    in property <bool> opinion; // whether a better model could help
+    callback open-opinion;
+    in-out property <int> show: -1; // a line to scroll to
+    property <int> wanted: -1;
     spacing: 6px;
+    // Only once the list has its size.
+    Timer {
+        interval: 60ms;
+        running: root.show >= 0;
+        triggered => { root.wanted = root.show; root.show = -1; }
+    }
     if root.status != "": HorizontalLayout {
         vertical-stretch: 0;
         spacing: 10px;
@@ -46,6 +56,13 @@ export component TranscriptView inherits VerticalLayout {
     }
     if root.lines.length > 0: ListView {
         vertical-stretch: 1;
+        property <int> wanted: root.wanted;
+        changed wanted => {
+            if (self.wanted >= 0) {
+                self.ensure-row-visible(self.wanted, ScrollBehavior.instant);
+                root.wanted = -1;
+            }
+        }
         for line[i] in root.lines: Rectangle {
             height: content.preferred-height;
             border-radius: 4px;
@@ -95,6 +112,7 @@ export component TranscriptView inherits VerticalLayout {
             overflow: elide;
             vertical-alignment: center;
         }
+        if root.opinion: Button { text: "Second opinion…"; clicked => { root.open-opinion(); } }
         Button { text: "Check…"; clicked => { root.open-check(); } }
     }
     if root.lines.length > 0 && root.model != "": Text {
@@ -140,7 +158,7 @@ export component TranscribeDialog inherits Rectangle {
                         ? "Everyone's voices" + (root.has-notes ? " and the names of your pages" : "") + " are sent to this service, which may charge for it. Ask your players first."
                         : "The audio stays on this computer. A model is downloaded the first time you use it.")
                         + " Muted tracks are left out."
-                        + (root.replaces ? " The current transcript will be replaced." : "");
+                        + (root.replaces ? " The current transcript will be replaced, but what you have corrected in it stays." : "");
                     color: Palette.foreground;
                     wrap: word-wrap;
                 }

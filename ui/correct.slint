@@ -5,6 +5,8 @@ import { Label, Window } from "summary.slint";
 export component CorrectDialog inherits Window {
     in property <string> position; // while going through uncertain passages
     in property <string> unsure;
+    in property <bool> compared; // a better model heard something else
+    in property <string> other;
     in property <bool> playable;
     callback play;
     callback skip;
@@ -31,6 +33,18 @@ export component CorrectDialog inherits Window {
     }
     if root.unsure != "": Label { text: root.unsure; }
     if root.line != "": TextEdit { height: 90px; text <=> root.text; wrap: word-wrap; }
+    if root.compared: HorizontalLayout {
+        spacing: 8px;
+        Label {
+            horizontal-stretch: 1;
+            text: root.other == "" ? "The accurate model heard no words here." : "The accurate model heard: " + root.other;
+            vertical-alignment: center;
+        }
+        if root.other != "": VerticalLayout {
+            alignment: center;
+            Button { text: "Use this"; enabled: root.text != root.other; clicked => { root.text = root.other; } }
+        }
+    }
     if root.line != "": Label { text: "Leave it empty to remove the line."; opacity: 0.7; }
     if root.line != "" && root.gm: HorizontalLayout {
         spacing: 8px;

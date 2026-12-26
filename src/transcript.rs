@@ -11,8 +11,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::privacy::Level;
 use crate::pipewire::{Running, command};
+use crate::npcs;
 use crate::session::{Session, format_time};
-use crate::ask::Question;
+use crate::ask::{Question, words};
 use crate::summary::Prompt;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -30,6 +31,35 @@ pub struct Line {
     /// Words that the model wasn't sure about, and how sure it was, from 0 to 1.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unsure: Vec<(String, f32)>,
+    /// Someone has corrected or confirmed the text.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fixed: bool,
+    /// What a better model heard, if it was asked and disagrees. Empty: no words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other: Option<String>,
+}
+
+/// Where a line was. What was said there is forgotten.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Span {
+    pub track: String,
+    pub start: f64,
+    pub end: f64,
+}
+
+impl Line {
+    pub fn span(&self) -> Span {
+        Span { track: self.track.clone(), start: self.start, end: self.end }
+    }
+}
+
+impl Span {
+    /// Whether a line is about the same moment. A new transcript can divide speech a bit differently.
+    fn is(&self, line: &Line) -> bool {
+        // Encrypting a track changes only its extension.
+        Path::new(&self.track).file_stem() == Path::new(&line.track).file_stem()
+            && self.end.min(line.end) - self.start.max(line.start) > 0.5 * (self.end - self.start).max(line.end - line.start)
+    }
 }
 
 /// How many passages of a session people are asked to check at most.
@@ -43,6 +73,12 @@ pub struct Transcript {
     /// Whether a model has looked for those whom the game master speaks as.
     #[serde(default)]
     pub npcs: bool,
+    /// Lines that people have removed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed: Vec<Span>,
+    /// What people have replaced in the whole session.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub replaced: Vec<(String, String)>,
 }
 
 impl Transcript {
@@ -80,9 +116,71 @@ impl Transcript {
             let (text, count) = replace_word(&line.text, from, to);
             line.text = text;
             line.npc = replace_word(&line.npc, from, to).0;
+            line.other = line.other.take().map(|other| replace_word(&other, from, to).0);
             line.unsure.retain(|(word, _)| count == 0 || word != from);
             count
         }).sum()
+    }
+
+    /// Replace a word, also if this session is transcribed again.
+    pub fn replace_for_good(&mut self, from: &str, to: &str) {
+        self.replace(from, to);
+        self.replaced.push((from.into(), to.into()));
+    }
+
+    /// Change what was said in a line, or remove the line if that's nothing.
+    pub fn correct(&mut self, index: usize, text: &str) {
+        let Some(line) = self.lines.get_mut(index) else { return };
+        if text.is_empty() {
+            self.removed.push(line.span());
+            self.lines.remove(index);
+            return;
+        }
+        line.fixed |= line.text != text || !line.unsure.is_empty();
+        line.text = text.into();
+        line.unsure.clear(); // someone has looked at it
+        line.other = None;
+    }
+
+    /// Take over what people have done to an earlier transcript of the same session. `tracks` were transcribed now.
+    pub fn keep(&mut self, old: &Self, tracks: &[&str]) {
+        for (from, to) in &old.replaced {
+            self.replace(from, to);
+        }
+        (self.replaced, self.removed) = (old.replaced.clone(), old.removed.clone());
+        self.lines.retain(|line| !old.removed.iter().any(|span| span.is(line)));
+        for fixed in old.lines.iter().filter(|line| line.fixed) {
+            let span = fixed.span();
+            if let Some(line) = self.lines.iter_mut().find(|line| span.is(line)) {
+                *line = Line { speaker: line.speaker.clone(), track: line.track.clone(), ..fixed.clone() };
+            } else if tracks.iter().any(|track| Path::new(track).file_stem() == Path::new(&fixed.track).file_stem()) {
+                self.lines.push(fixed.clone());
+            }
+        }
+        let mut complete = true;
+        for line in self.lines.iter_mut().filter(|line| npcs::by_gm(line)) {
+            match old.lines.iter().find(|before| npcs::by_gm(before) && before.span().is(line)) {
+                Some(before) => line.npc.clone_from(&before.npc),
+                None => complete = false,
+            }
+        }
+        self.npcs = old.npcs && complete;
+        self.lines.sort_by(|a, b| a.start.total_cmp(&b.start));
+    }
+
+    /// Doubtful lines that no better model was asked about.
+    pub fn wants_opinion(&self) -> bool {
+        !is_accurate(&self.model) && self.lines.iter().any(|line| !line.unsure.is_empty() && line.other.is_none())
+    }
+
+    /// Note what a better model heard in a doubtful line. If it's the same, there is nothing to check.
+    pub fn compare(&mut self, span: &Span, heard: &str) {
+        let Some(line) = self.lines.iter_mut().find(|line| line.span() == *span && !line.unsure.is_empty()) else { return };
+        if words(heard).eq(words(&line.text)) {
+            line.unsure.clear();
+        } else {
+            line.other = Some(heard.into());
+        }
     }
 
     /// The lines that need a check, those with the greatest doubts first.
@@ -131,6 +229,14 @@ pub fn replace_word(text: &str, from: &str, to: &str) -> (String, usize) {
     (result + &text[done..], count)
 }
 
+/// The local model that is asked for a second opinion.
+pub const ACCURATE: &str = "large-v3-turbo-q5_0";
+
+/// Whether a model is at least as good as the one for second opinions.
+pub fn is_accurate(model: &str) -> bool {
+    model.contains("large-v3")
+}
+
 /// Models that run on this computer, best suited first.
 pub struct LocalModel {
     pub name: &'static str,
@@ -174,13 +280,15 @@ pub struct Choices {
     pub online_model: String,
     /// A code such as "de". Empty: detect it.
     pub language: String,
+    /// Ask the accurate model about uncertain passages afterwards.
+    pub opinion: bool,
 }
 
 impl Default for Choices {
     fn default() -> Self {
         let (_, url, model) = SERVICES[0];
         Self { online: false, local_model: LOCAL_MODELS[0].name.into(), url: url.into(),
-            online_model: model.into(), language: "de".into() }
+            online_model: model.into(), language: "de".into(), opinion: false }
     }
 }
 
@@ -201,6 +309,18 @@ pub fn allowed_host(url: &str) -> Option<&str> {
     let host = rest.split(['/', '?', '#']).next().filter(|h| !h.is_empty() && !h.contains('@'))?;
     let name = host.rsplit_once(':').map_or(host, |(name, _)| name);
     (scheme == "https" || (scheme == "http" && ["localhost", "127.0.0.1", "[::1]"].contains(&name))).then_some(host)
+}
+
+/// Whether to ask the accurate model about uncertain passages.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum Opinion {
+    #[default]
+    None,
+    /// After the transcription.
+    After,
+    /// Instead of a transcription.
+    Only,
 }
 
 /// Sent to the program on its input, so that a key is never visible to others.
@@ -235,6 +355,8 @@ pub struct Request {
     /// Answer this instead. `session` doesn't matter then.
     #[serde(default)]
     pub question: Option<Question>,
+    #[serde(default)]
+    pub opinion: Opinion,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -257,6 +379,7 @@ pub struct Job {
     pub session: PathBuf,
     pub summary: bool,
     pub pages: bool,
+    pub opinion: bool,
     _child: Running,
     reports: Receiver<Report>,
 }
@@ -290,7 +413,7 @@ impl Job {
             }
             let _ = sender.send(Report::Failed { text: "The program stopped unexpectedly.".into() });
         });
-        Ok(Self { session: request.session.clone(), summary: request.summary.is_some(), pages: request.pages, _child: child, reports })
+        Ok(Self { session: request.session.clone(), summary: request.summary.is_some(), pages: request.pages, opinion: request.opinion == Opinion::Only, _child: child, reports })
     }
 
     pub fn next(&self) -> Option<Report> {

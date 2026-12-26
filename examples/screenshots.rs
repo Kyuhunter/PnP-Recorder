@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use pnp_recorder::app::{App, AppWindow, ImportItem, LineItem, LookupWindow, MessageItem, NoteWindow, NameItem, PageItem, SourceItem};
+use pnp_recorder::app::{App, AppWindow, HitItem, ImportItem, LineItem, LookupWindow, MessageItem, NoteWindow, NameItem, PageItem, SourceItem};
 use pnp_recorder::capture::to_half;
 use pnp_recorder::session::{Campaign, Marker, Session, Track, discord_identity};
 use pnp_recorder::summary::{self, About};
@@ -201,6 +201,7 @@ fn main() {
             LineItem { time: format!("0:{}:{:02}", 14 + (8 + 7 * i) / 60, (8 + 7 * i) % 60).as_str().into(), speaker: SPOKEN[*who].into(),
                 color: slint::Color::from_rgb_u8(r, g, b), text: (*text).into(), unsure: i == 1 }
         }).collect()));
+        ui.set_transcript_opinion(true);
         ui.set_transcript_check("2 names and 9 uncertain passages to check".into());
         shot("review");
         let name = |change: &str, details: &str, chosen| NameItem { change: change.into(), details: details.into(), chosen };
@@ -217,6 +218,8 @@ fn main() {
         ui.set_correct_unsure("The model wasn't sure about “lantern”.".into());
         ui.set_correct_position("Passage 1 of 9, the most doubtful ones first".into());
         ui.set_correct_campaign(CAMPAIGN.into());
+        ui.set_correct_compared(true);
+        ui.set_correct_other("I hold my lamp up. Is anyone in there?".into());
         ui.set_correct_asking(true);
         shot("passage");
         ui.set_correct_asking(false);
@@ -256,6 +259,22 @@ fn main() {
                 "Looked at 4 pages, 4 session records and 5 transcript passages"),
         ]));
         shot("ask");
+        ui.set_tab(4);
+        ui.set_search_query("bell".into());
+        ui.set_search_campaigns(list(vec!["Everything".into(), CAMPAIGN.into()]));
+        ui.set_search_status("6 places".into());
+        let hit = |heading: &str, place: &str, before: &str, hit: &str, after: &str| HitItem { heading: heading.into(), place: place.into(),
+            before: before.into(), hit: hit.into(), after: after.into() };
+        let title = format!("{CAMPAIGN} #12 - 2026-12-16");
+        ui.set_search_hits(list(vec![
+            hit("Greywater", "Page", "The harbour ", "bell", " keeps the fog away."),
+            hit("Joren", "Page", "Took the harbour ", "bell", " down to the Drowned Chapel."),
+            hit(&title, "Marker, 1:56:50", "The ", "bell", ""),
+            hit(&title, "Notes", "- 0:31:40 The ", "bell", " keeps the fog away #lore"),
+            hit(&title, "GM as Ilse, 0:14:36", "He went down to the drowned chapel when the ", "bell", " fell silent."),
+            hit(&title, "Wren, 1:56:52", "Quiet. Do you hear that ", "bell", "?"),
+        ]));
+        shot("search");
 
         ui.set_tab(2);
         shot("settings");

@@ -10,6 +10,8 @@ import { ImportDialog, ImportItem } from "import.slint";
 import { AskPage, MessageItem } from "ask.slint";
 import { CorrectDialog, MoveDialog } from "correct.slint";
 import { RecapDialog } from "recap.slint";
+import { HitItem, SearchPage } from "search.slint";
+export { HitItem }
 import { NameItem, NamesDialog } from "names.slint";
 export { NameItem }
 import { SummaryDialog } from "summary.slint";
@@ -210,6 +212,20 @@ export component AppWindow inherits Window {
     callback names-closed(bool);
     in property <string> transcript-check;
     callback open-check;
+    in property <bool> transcript-opinion;
+    callback open-opinion;
+    in-out property <int> transcript-show: -1;
+    in property <bool> correct-compared;
+    in property <string> correct-other;
+    in-out property <bool> opinion;
+    in property <[string]> search-campaigns;
+    in-out property <int> search-campaign;
+    in-out property <string> search-query;
+    in-out property <bool> search-whole;
+    in property <[HitItem]> search-hits;
+    in property <string> search-status;
+    callback search-edited;
+    callback open-hit(int);
     in-out property <string> correct-position;
     in property <string> correct-unsure;
     callback play-passage;
@@ -516,6 +532,10 @@ export component AppWindow inherits Window {
                 }
                 return accept;
             }
+            if (event.modifiers.control && event.text == "f") {
+                root.tab = 4;
+                return accept;
+            }
             if (event.modifiers.control && event.text == "p" && root.recording) {
                 root.toggle-pause();
                 return accept;
@@ -544,6 +564,11 @@ export component AppWindow inherits Window {
                     text: "Ask";
                     current: root.tab == 3;
                     clicked => { root.tab = 3; keys.focus(); }
+                }
+                Tab {
+                    text: "Search";
+                    current: root.tab == 4;
+                    clicked => { root.tab = 4; }
                 }
                 Rectangle { horizontal-stretch: 1; }
                 Tab {
@@ -838,7 +863,19 @@ export component AppWindow inherits Window {
                 change => { root.open-settings(); }
             }
 
+            if root.tab == 4: SearchPage {
+                campaigns: root.search-campaigns;
+                campaign <=> root.search-campaign;
+                query <=> root.search-query;
+                whole-words <=> root.search-whole;
+                hits: root.search-hits;
+                status: root.search-status;
+                edited => { root.search-edited(); }
+                open(i) => { root.open-hit(i); }
+            }
+
             if root.tab == 2: SettingsPage {
+                opinion <=> root.opinion;
                 private-categories: root.private-categories;
                 private-category-toggled(i, on) => { root.private-category-toggled(i, on); }
                 chat-on <=> root.chat-on;
@@ -1349,6 +1386,9 @@ export component AppWindow inherits Window {
                                 correct(i) => { root.open-correct(i); }
                                 check: root.transcript-check;
                                 open-check => { root.open-check(); }
+                                opinion: root.transcript-opinion && !root.audio-gone;
+                                open-opinion => { root.open-opinion(); }
+                                show <=> root.transcript-show;
                             }
                         }
                     }
@@ -1423,6 +1463,8 @@ export component AppWindow inherits Window {
     if root.correct-asking: CorrectDialog {
         position: root.correct-position;
         unsure: root.correct-unsure;
+        compared: root.correct-compared;
+        other: root.correct-other;
         playable: !root.audio-gone;
         play => { root.play-passage(); }
         skip => { root.skip-passage(); }
